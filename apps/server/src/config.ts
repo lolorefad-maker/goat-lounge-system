@@ -26,6 +26,12 @@ export interface Config {
   owner: { name: string; pin: string } | null;
   /** Behind a hosting proxy (Render…): trust X-Forwarded-For so rate limits see the real client IP. */
   trustProxy: boolean;
+  /**
+   * Link with the GOAT points site: the shared key both sides hold (null = link off), and where
+   * that site is. Customers check in on a device from there; paid sessions send their hours back.
+   */
+  pointsLinkKey: string | null;
+  pointsUrl: string;
 }
 
 function loadOrCreateSecret(dataDir: string): string {
@@ -65,6 +71,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     accessCode: env.LOUNGE_ACCESS_CODE?.trim() || null,
     owner: env.LOUNGE_OWNER_PIN ? { name: env.LOUNGE_OWNER_NAME?.trim() || 'المالك', pin: env.LOUNGE_OWNER_PIN.trim() } : null,
     trustProxy: env.LOUNGE_TRUST_PROXY ? env.LOUNGE_TRUST_PROXY === 'true' : mode === 'cloud',
+    pointsLinkKey: env.POINTS_LINK_KEY?.trim() || null,
+    pointsUrl: (env.POINTS_URL?.trim() || 'https://goat-points.pages.dev').replace(/\/+$/, ''),
   };
 }
 

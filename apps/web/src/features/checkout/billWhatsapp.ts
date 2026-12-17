@@ -26,7 +26,7 @@ export function billWhatsappText(bill: Bill, opts: { shop: string; f: Fmt }): st
     lines.push(t('billWa.play', { amount: f.money(b.time.total) }));
   }
   for (const i of b.items.filter((x) => !x.voided)) lines.push(`${i.qty}× ${i.name}: ${f.money(i.qty * i.unitPrice)}`);
-  if (b.totals.discountAmount) lines.push(`${t('checkout.discount')}: -${f.money(b.totals.discountAmount)}`);
+  if (b.totals.discountAmount) lines.push(`${t('checkout.discount')}: -${f.money(b.totals.discountAmount)} ⭐ ${t('billWa.special')}`);
   if (b.totals.rounding) lines.push(`${t('checkout.rounding')}: ${f.money(b.totals.rounding)}`);
 
   lines.push(t('billWa.total', { amount: f.moneyC(b.totals.total) }));

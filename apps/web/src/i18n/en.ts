@@ -44,7 +44,7 @@ export const en: Dict = {
   },
   types: { ps5: 'PS5', vr: 'VR', pc: 'PC' },
   tiers: { regular: 'Regular', vip: 'VIP', big: 'Big screen' },
-  modes: { single: 'Single', multi: 'Multi', standard: 'Standard' },
+  modes: { single: '2 Hands', multi: '4 Hands', standard: 'Standard' },
   kinds: { open: 'Open time', fixed: 'Fixed time', package: 'Package' },
   roles: { owner: 'Owner', manager: 'Manager', cashier: 'Cashier', waiter: 'Waiter' },
   conn: { online: 'Connected', offline: 'Lost connection to the server — figures may be out of date until it is back', reconnecting: 'Reconnecting…' },
@@ -76,9 +76,10 @@ export const en: Dict = {
     refundFull: 'More was paid than the bill: finish in the full checkout to refund the difference.',
     rewardWaiting: 'This number has a free hour: use it from the full checkout.', fullCheckout: 'Open the full checkout…', done: 'Paid — bill #{n}',
   },
+  pointsLink: { checkedIn: '⭐ Points customer {phone} checked in on {station}' },
   billWa: {
     send: 'Send the bill on WhatsApp', preparing: 'Preparing the bill…', title: '🧾 {shop} bill #{n}', device: '🎮 {name}', fromTo: 'from {from} to {to}',
-    played: '⏱️ Played: {d}', billed: 'Billed: {d}', play: 'Play: {amount}', total: '💰 Total: {amount}', paid: 'Paid: {method} {amount}', thanks: 'Thank you for visiting 🙏',
+    played: '⏱️ Played: {d}', billed: 'Billed: {d}', play: 'Play: {amount}', total: '💰 Total: {amount}', paid: 'Paid: {method} {amount}', thanks: 'Thank you for visiting 🙏', special: 'special because you are a special customer',
   },
   start: {
     title: 'Start session', mode: 'Play mode', time: 'Time', custom: 'Custom', customer: 'Customer name', customerPh: 'Optional — e.g. Ahmad', phonePh: '079… — WhatsApp number',

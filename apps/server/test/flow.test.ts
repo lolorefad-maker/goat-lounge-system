@@ -25,6 +25,8 @@ const config: Config = {
   accessCode: null,
   owner: null,
   trustProxy: false,
+    pointsLinkKey: null,
+    pointsUrl: 'http://points.test',
 };
 
 let database: Database;

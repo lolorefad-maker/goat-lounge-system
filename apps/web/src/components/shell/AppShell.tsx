@@ -192,6 +192,10 @@ function useControllerToasts() {
         if (e.type === 'controller.charged' && typeof e.payload?.number === 'number') {
           toast.success(t('controllers.chargedToast', { n: e.payload.number }), { icon: <BatteryFull className="size-4" /> });
         }
+        // A customer checked in from the points page: say who is on which device, at once.
+        if (e.type === 'session.customer_set' && e.payload?.via === 'points') {
+          toast.success(t('pointsLink.checkedIn', { phone: String(e.payload.phone ?? ''), station: String(e.payload.stationName ?? '') }), { duration: 8000 });
+        }
       }),
     [t],
   );

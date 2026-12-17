@@ -177,7 +177,7 @@ export const ar = {
   },
   types: { ps5: 'PS5', vr: 'VR', pc: 'PC' },
   tiers: { regular: 'عادي', vip: 'VIP', big: 'شاشة كبيرة' },
-  modes: { single: 'فردي', multi: 'زوجي', standard: 'عادي' },
+  modes: { single: '2 Hands', multi: '4 Hands', standard: 'عادي' },
   kinds: { open: 'وقت مفتوح', fixed: 'وقت محدد', package: 'باكج' },
   roles: { owner: 'مالك', manager: 'مدير', cashier: 'كاشير', waiter: 'ويتر' },
   conn: {
@@ -278,6 +278,7 @@ export const ar = {
     fullCheckout: 'فتح شاشة المحاسبة الكاملة…',
     done: 'تم الدفع — فاتورة #{n}',
   },
+  pointsLink: { checkedIn: '⭐ زبون نقاط دخل: {phone} على {station}' },
   billWa: {
     send: 'ابعث الفاتورة على واتساب',
     preparing: 'تجهيز الفاتورة…',
@@ -290,6 +291,7 @@ export const ar = {
     total: '💰 المجموع: {amount}',
     paid: 'الدفع: {method} {amount}',
     thanks: 'شكراً لزيارتكم 🙏',
+    special: 'مميّزة لأنك زبون مميّز',
   },
   start: {
     title: 'بدء جلسة',

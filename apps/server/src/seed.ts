@@ -106,10 +106,10 @@ export async function seedIfEmpty(db: DB, opts: { demo: boolean; owner?: { name:
     });
     await tx.insert(pricingRules).values([
       rule('ساعة GTA 6', 10, { modes: ['gta6'] }, { kind: 'rate', perHour: 2500 }),
-      rule('PS5 فردي', 0, { stationTypes: ['ps5'], tiers: ['regular'], modes: ['single'] }, { kind: 'rate', perHour: 2000 }),
-      rule('PS5 زوجي', 0, { stationTypes: ['ps5'], tiers: ['regular'], modes: ['multi'] }, { kind: 'rate', perHour: 3000 }),
-      rule('VIP فردي', 0, { stationTypes: ['ps5'], tiers: ['vip'], modes: ['single'] }, { kind: 'rate', perHour: 4000 }),
-      rule('VIP زوجي', 0, { stationTypes: ['ps5'], tiers: ['vip'], modes: ['multi'] }, { kind: 'rate', perHour: 5000 }),
+      rule('PS5 2 Hands', 0, { stationTypes: ['ps5'], tiers: ['regular'], modes: ['single'] }, { kind: 'rate', perHour: 2000 }),
+      rule('PS5 4 Hands', 0, { stationTypes: ['ps5'], tiers: ['regular'], modes: ['multi'] }, { kind: 'rate', perHour: 3000 }),
+      rule('VIP 2 Hands', 0, { stationTypes: ['ps5'], tiers: ['vip'], modes: ['single'] }, { kind: 'rate', perHour: 4000 }),
+      rule('VIP 4 Hands', 0, { stationTypes: ['ps5'], tiers: ['vip'], modes: ['multi'] }, { kind: 'rate', perHour: 5000 }),
       rule('VR', 0, { stationTypes: ['vr'] }, { kind: 'rate', perHour: 8000 }),
       // Sunday–Thursday afternoons (ISO weekdays: 7 = Sunday … 4 = Thursday)
       rule('Happy Hour', 10, { daysOfWeek: [7, 1, 2, 3, 4], timeFrom: '12:00', timeTo: '16:00' }, { kind: 'percent', percent: -20 }),
@@ -117,8 +117,8 @@ export async function seedIfEmpty(db: DB, opts: { demo: boolean; owner?: { name:
     ]);
 
     await tx.insert(packages).values([
-      { id: newId(), branchId, name: '3 ساعات فردي', minutes: 180, price: 5000, match: { stationTypes: ['ps5'], tiers: ['regular'], modes: ['single'] } },
-      { id: newId(), branchId, name: '3 ساعات زوجي', minutes: 180, price: 7500, match: { stationTypes: ['ps5'], tiers: ['regular'], modes: ['multi'] } },
+      { id: newId(), branchId, name: '3 ساعات 2 Hands', minutes: 180, price: 5000, match: { stationTypes: ['ps5'], tiers: ['regular'], modes: ['single'] } },
+      { id: newId(), branchId, name: '3 ساعات 4 Hands', minutes: 180, price: 7500, match: { stationTypes: ['ps5'], tiers: ['regular'], modes: ['multi'] } },
     ]);
 
     const p = (name: string, category: string, price: number, trackStock = false, stockQty = 0, sortN = 0) => ({

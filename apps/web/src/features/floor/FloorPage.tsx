@@ -174,7 +174,7 @@ export function FloorPage() {
           controllerIds: readyControllerIds,
           startedMinutesAgo: startedMinutesAgo && startedMinutesAgo > 0 ? startedMinutesAgo : undefined,
         });
-        const modeLabel = chosenMode === 'multi' ? 'زوجي' : chosenMode === 'single' ? 'فردي' : chosenMode;
+        const modeLabel = chosenMode === 'multi' ? '4 Hands' : chosenMode === 'single' ? '2 Hands' : chosenMode;
         const lateNote = startedMinutesAgo && startedMinutesAgo > 0 ? ` (لعبوا ${startedMinutesAgo} د سابقاً)` : '';
         toast.success(`تم تشغيل ${station.name} (${modeLabel} - ${kind === 'fixed' ? `${minutes} دقيقة` : 'مفتوح'}${lateNote}) ✓`);
       } catch (err) {
@@ -200,7 +200,7 @@ export function FloorPage() {
     async (sessionId: string, nextMode: string) => {
       try {
         await post(`/api/sessions/${sessionId}/action`, { type: 'mode', mode: nextMode });
-        const modeLabel = nextMode === 'multi' ? 'زوجي' : nextMode === 'single' ? 'فردي' : nextMode;
+        const modeLabel = nextMode === 'multi' ? '4 Hands' : nextMode === 'single' ? '2 Hands' : nextMode;
         toast.success(`تم تحويل الجلسة إلى (${modeLabel}) بنجاح ✓`);
       } catch (err) {
         toastError(err);

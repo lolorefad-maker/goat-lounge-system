@@ -11,7 +11,7 @@ import { and, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { mutate, type AppContext, type Record_ } from '../context';
 import type { Q, Tx } from '../db';
-import { bills, branches, businessDays, dayCarries, orderItems, orders, payments, reservations, segments, sessions, shifts, stations, users } from '../db/schema';
+import { bills, branches, businessDays, customers, dayCarries, orderItems, orders, payments, reservations, segments, sessions, shifts, stations, users } from '../db/schema';
 import type { Actor } from '../lib/auth';
 import { notFound } from '../lib/errors';
 import { newId } from '../lib/ids';
@@ -32,6 +32,7 @@ import { AFTER_DAY_END, carriedSoFar, reverseCarries } from './carries';
 import { returnStationControllers } from './controllers';
 import { buildDayReport } from './days';
 import { insertOrder, orderItemsInput } from './orders';
+import { pushPoints } from './pointsLink';
 import { customerForPhone, earnReward, rewardDiscount, useReward } from './rewards';
 import { sessionItems } from './sessions';
 
@@ -278,7 +279,9 @@ async function lateShareFor(tx: Q, s: typeof sessions.$inferSelect, today: strin
 
 export async function checkoutSession(ctx: AppContext, actor: Actor, sessionId: string, raw: unknown) {
   const input = checkoutSessionInput.parse(raw);
-  return mutate(ctx, actor, async (tx, record) => {
+  // Filled inside the transaction; the points site is told only once the bill is committed.
+  let forPoints: Parameters<typeof pushPoints>[1] | null = null;
+  const out = await mutate(ctx, actor, async (tx, record) => {
     const now = ctx.clock.now();
     const branch = await getBranch(tx, actor.branchId);
     let s = await getSession(tx, branch.id, sessionId);
@@ -361,8 +364,14 @@ export async function checkoutSession(ctx: AppContext, actor: Actor, sessionId: 
 
     if (redeemed) await useReward(tx, record, redeemed.id, result.billId, s.id, now);
     const earned = await earnReward(tx, record, branch, s, time.playedMs, await currentDay(tx, branch, now), now);
+    if (s.customerId) {
+      const [c] = await tx.select({ name: customers.name, phone: customers.phone }).from(customers).where(eq(customers.id, s.customerId));
+      if (c?.phone) forPoints = { phone: c.phone, name: c.name, playedMs: time.playedMs, sessionId: s.id, stationName: st?.name ?? null };
+    }
     return { ...result, reward: earned, redeemed: redeemed ? { id: redeemed.id, minutes: redeemed.minutes, value: redeemed.value } : null };
   });
+  if (forPoints) pushPoints(ctx, forPoints);
+  return out;
 }
 
 export const counterSaleInput = z.object({

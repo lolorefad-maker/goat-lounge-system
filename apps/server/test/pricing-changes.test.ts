@@ -21,7 +21,7 @@ describe('changing a price', () => {
     const s = await h.api('POST', '/api/sessions', { stationId: station('PS-01').id, mode: 'single', kind: 'open' }, h.tokens.cashier);
     h.advance(60);
 
-    const single = await rule('PS5 فردي');
+    const single = await rule('PS5 2 Hands');
     const r = await h.api('PUT', `/api/settings/rules/${single.id}`, { ...single, effect: { kind: 'rate', perHour: 1500 } }, h.tokens.owner);
     expect(r.status).toBe(200);
     expect(r.json.id).not.toBe(single.id); // a new version
@@ -35,10 +35,10 @@ describe('changing a price', () => {
   });
 
   it('settings show only the price in force; editing an old version is refused', async () => {
-    const rules = (await settings()).rules.filter((r: Json) => r.name === 'PS5 فردي');
+    const rules = (await settings()).rules.filter((r: Json) => r.name === 'PS5 2 Hands');
     expect(rules).toHaveLength(1);
     expect(rules[0].effect.perHour).toBe(1500);
-    const all = (await h.floor()).rules.filter((r: Json) => r.name === 'PS5 فردي');
+    const all = (await h.floor()).rules.filter((r: Json) => r.name === 'PS5 2 Hands');
     expect(all).toHaveLength(2); // history kept for billing
     const old = all.find((r: Json) => r.effect.perHour === 2000);
     const again = await h.api('PUT', `/api/settings/rules/${old.id}`, { ...old, effect: { kind: 'rate', perHour: 999 } }, h.tokens.owner);
@@ -46,9 +46,9 @@ describe('changing a price', () => {
   });
 
   it('switching a rule off ends it now instead of rewriting the past', async () => {
-    const multi = await rule('PS5 زوجي');
+    const multi = await rule('PS5 4 Hands');
     await h.api('PUT', `/api/settings/rules/${multi.id}`, { ...multi, active: false }, h.tokens.owner);
-    expect(await rule('PS5 زوجي')).toBeUndefined();
+    expect(await rule('PS5 4 Hands')).toBeUndefined();
   });
 });
 

@@ -29,6 +29,9 @@ services:
         sync: false
       - key: LOUNGE_OWNER_NAME
         sync: false
+      # Shared with goat-points (its LOUNGE_LINK_KEY): device check-in + automatic points.
+      - key: POINTS_LINK_KEY
+        sync: false
 
 databases:
   - name: goat-lounge-db

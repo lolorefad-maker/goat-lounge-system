@@ -137,7 +137,7 @@ export function StationsTab({ data }: { data: SettingsBundle }) {
         const perHour = parseMoney(editing.singlePrice, f.decimals);
         if (perHour != null && perHour >= 0) {
           const ruleBody = {
-            name: `${editing.form.name} - فردي`,
+            name: `${editing.form.name} - 2 Hands`,
             priority: 10,
             active: true,
             match: { stationIds: [stationId], modes: ['single'] },
@@ -156,7 +156,7 @@ export function StationsTab({ data }: { data: SettingsBundle }) {
         const perHour = parseMoney(editing.multiPrice, f.decimals);
         if (perHour != null && perHour >= 0) {
           const ruleBody = {
-            name: `${editing.form.name} - زوجي`,
+            name: `${editing.form.name} - 4 Hands`,
             priority: 10,
             active: true,
             match: { stationIds: [stationId], modes: ['multi'] },
@@ -250,10 +250,10 @@ export function StationsTab({ data }: { data: SettingsBundle }) {
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
                           <span className="rounded bg-accent/10 px-1.5 py-0.5 font-bold text-accent">
-                            فردي: {rates.single != null ? f.moneyC(rates.single) : '—'}
+                            2 Hands: {rates.single != null ? f.moneyC(rates.single) : '—'}
                           </span>
                           <span className="rounded bg-st-active/10 px-1.5 py-0.5 font-bold text-st-active">
-                            زوجي: {rates.multi != null ? f.moneyC(rates.multi) : '—'}
+                            4 Hands: {rates.multi != null ? f.moneyC(rates.multi) : '—'}
                           </span>
                         </div>
                       </div>
@@ -356,7 +356,7 @@ export function StationsTab({ data }: { data: SettingsBundle }) {
             <div className="rounded-lg border border-line bg-surface-2 p-3 sm:col-span-2">
               <div className="mb-2 text-xs font-bold text-accent">💰 تحديد سعر الساعة لهذا الجهاز مباشرة</div>
               <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="سعر الساعة - فردي" htmlFor="s-single">
+                <Field label="سعر الساعة - 2 Hands" htmlFor="s-single">
                   <div className="relative flex items-center">
                     <Input
                       id="s-single"
@@ -369,7 +369,7 @@ export function StationsTab({ data }: { data: SettingsBundle }) {
                     <span className="pointer-events-none absolute end-3 text-xs text-muted">{f.currencyLabel}</span>
                   </div>
                 </Field>
-                <Field label="سعر الساعة - زوجي" htmlFor="s-multi">
+                <Field label="سعر الساعة - 4 Hands" htmlFor="s-multi">
                   <div className="relative flex items-center">
                     <Input
                       id="s-multi"

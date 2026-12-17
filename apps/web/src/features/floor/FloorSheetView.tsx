@@ -357,7 +357,7 @@ export function FloorSheetView({
                 const cafeCost = session?.itemsTotal ?? 0;
                 const totalCost = playCost + cafeCost;
 
-                // Mode logic (فردي / زوجي)
+                // Mode logic (2 Hands / 4 Hands)
                 const curSegment = session?.segments.find((seg) => seg.endedAt === null);
                 const currentSessionMode = curSegment?.mode ?? session?.segments.at(-1)?.mode ?? 'single';
                 const selectedMode = selectedModes[s.id] ?? (s.modes.includes('single') ? 'single' : (s.modes[0] ?? 'single'));
@@ -491,7 +491,7 @@ export function FloorSheetView({
                       )}
                     </td>
 
-                    {/* Column E: Start Cell (بدء اللعب مع خيار فردي / زوجي) */}
+                    {/* Column E: Start Cell (بدء اللعب مع خيار 2 Hands / 4 Hands) */}
                     <td {...fx('E')} className="border-e border-line-strong px-2 py-1.5 text-center bg-emerald-500/5">
                       {isRunning ? (
                         <div className="flex flex-col items-center justify-center gap-1">
@@ -515,7 +515,7 @@ export function FloorSheetView({
                               ) : (
                                 <User className="size-3" />
                               )}
-                              <span>{currentSessionMode === 'gta6' ? 'GTA 6' : currentSessionMode === 'multi' ? 'زوجي' : 'فردي'}</span>
+                              <span>{currentSessionMode === 'gta6' ? 'GTA 6' : currentSessionMode === 'multi' ? '4 Hands' : '2 Hands'}</span>
                             </span>
 
                             {canManage && onChangeMode && (
@@ -525,9 +525,9 @@ export function FloorSheetView({
                                     type="button"
                                     onClick={() => onChangeMode(session.id, 'single')}
                                     className="rounded border border-line bg-surface-2 px-1 py-0.5 sheet-text-9 font-semibold text-muted hover:border-accent hover:text-accent transition-colors"
-                                    title="تبديل اللعب إلى فردي"
+                                    title="تبديل اللعب إلى 2 Hands"
                                   >
-                                    فردي
+                                    2 Hands
                                   </button>
                                 )}
                                 {currentSessionMode !== 'multi' && (
@@ -535,9 +535,9 @@ export function FloorSheetView({
                                     type="button"
                                     onClick={() => onChangeMode(session.id, 'multi')}
                                     className="rounded border border-line bg-surface-2 px-1 py-0.5 sheet-text-9 font-semibold text-muted hover:border-accent hover:text-accent transition-colors"
-                                    title="تبديل اللعب إلى زوجي"
+                                    title="تبديل اللعب إلى 4 Hands"
                                   >
-                                    زوجي
+                                    4 Hands
                                   </button>
                                 )}
                                 {currentSessionMode !== 'gta6' && (
@@ -608,7 +608,7 @@ export function FloorSheetView({
                             onClick={() => setStartModalStation({ station: s, defaultMode: 'single' })}
                             data-solid
                             className="inline-flex min-h-8 whitespace-nowrap items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-4 text-xs font-black text-white shadow-sm hover:bg-emerald-700 active:scale-95 transition-all"
-                            title="بدء تشغيل الجهاز واختيار نوع اللعبة (فردي / زوجي / GTA 6)"
+                            title="بدء تشغيل الجهاز واختيار نوع اللعبة (2 Hands / 4 Hands / GTA 6)"
                           >
                             <Play className="size-3.5 fill-current" />
                             <span>بدء اللعب ⏱️</span>
@@ -1359,7 +1359,7 @@ function QuickStartCustomModal({
               )}
             >
               <User className="size-6 mb-1 text-blue-600" />
-              <span className="text-sm font-black text-fg">فردي</span>
+              <span className="text-sm font-black text-fg">2 Hands</span>
               <span className="font-mono text-xs font-semibold my-1 text-muted">
                 {singleRateQuote ? f.rate(singleRateQuote.perHour) : '2.000 د.أ'}
               </span>
@@ -1370,7 +1370,7 @@ function QuickStartCustomModal({
                   handleQuickStartDirect('single');
                 }}
                 className="mt-1 w-full rounded bg-blue-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-blue-700 shadow-xs active:scale-95 transition-all"
-                title="بدء مفتوح فوراً فردي"
+                title="بدء مفتوح فوراً 2 Hands"
               >
                 بدء مفتوح ⚡
               </button>
@@ -1387,7 +1387,7 @@ function QuickStartCustomModal({
               )}
             >
               <Users className="size-6 mb-1 text-purple-600" />
-              <span className="text-sm font-black text-fg">زوجي</span>
+              <span className="text-sm font-black text-fg">4 Hands</span>
               <span className="font-mono text-xs font-semibold my-1 text-muted">
                 {multiRateQuote ? f.rate(multiRateQuote.perHour) : '3.000 د.أ'}
               </span>
@@ -1398,7 +1398,7 @@ function QuickStartCustomModal({
                   handleQuickStartDirect('multi');
                 }}
                 className="mt-1 w-full rounded bg-purple-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-purple-700 shadow-xs active:scale-95 transition-all"
-                title="بدء مفتوح فوراً زوجي"
+                title="بدء مفتوح فوراً 4 Hands"
               >
                 بدء مفتوح ⚡
               </button>

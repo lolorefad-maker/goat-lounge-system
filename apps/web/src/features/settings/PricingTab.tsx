@@ -110,7 +110,7 @@ export function PricingTab({ data }: { data: SettingsBundle }) {
         const perHour = parseMoney(stationModal.single, f.decimals);
         if (perHour != null && perHour >= 0) {
           const ruleBody = {
-            name: `${stationModal.station.name} - فردي`,
+            name: `${stationModal.station.name} - 2 Hands`,
             priority: 10,
             active: true,
             match: { stationIds: [stationId], modes: ['single'] },
@@ -127,7 +127,7 @@ export function PricingTab({ data }: { data: SettingsBundle }) {
         const perHour = parseMoney(stationModal.multi, f.decimals);
         if (perHour != null && perHour >= 0) {
           const ruleBody = {
-            name: `${stationModal.station.name} - زوجي`,
+            name: `${stationModal.station.name} - 4 Hands`,
             priority: 10,
             active: true,
             match: { stationIds: [stationId], modes: ['multi'] },
@@ -273,8 +273,8 @@ export function PricingTab({ data }: { data: SettingsBundle }) {
       {/* Direct Station Pricing Card */}
       <Card className="p-5">
         <div className="mb-3">
-          <h3 className="font-semibold text-fg">🎮 تسعير الأجهزة المباشر (سعر الساعة فردي وزوجي)</h3>
-          <p className="text-xs text-muted">اضغط على أي جهاز لتحديد سعر ساعة الفردي والزوجي له مباشرة وبشكل مخصص:</p>
+          <h3 className="font-semibold text-fg">🎮 تسعير الأجهزة المباشر (سعر الساعة 2 Hands و4 Hands)</h3>
+          <p className="text-xs text-muted">اضغط على أي جهاز لتحديد سعر ساعة 2 Hands و4 Hands له مباشرة وبشكل مخصص:</p>
         </div>
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
           {data.stations.map((s) => {
@@ -285,10 +285,10 @@ export function PricingTab({ data }: { data: SettingsBundle }) {
                   <div className="font-semibold text-fg">{s.name}</div>
                   <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
                     <span className="rounded bg-accent/10 px-1.5 py-0.5 font-bold text-accent">
-                      فردي: {rates.single != null ? f.moneyC(rates.single) : '—'}
+                      2 Hands: {rates.single != null ? f.moneyC(rates.single) : '—'}
                     </span>
                     <span className="rounded bg-st-active/10 px-1.5 py-0.5 font-bold text-st-active">
-                      زوجي: {rates.multi != null ? f.moneyC(rates.multi) : '—'}
+                      4 Hands: {rates.multi != null ? f.moneyC(rates.multi) : '—'}
                     </span>
                   </div>
                 </div>
@@ -481,10 +481,10 @@ export function PricingTab({ data }: { data: SettingsBundle }) {
         >
           <div className="flex flex-col gap-4">
             <p className="text-xs text-muted">
-              حدد سعر ساعة اللعب لهذا الجهاز لوضع اللعب الفردي ووضع اللعب الزوجي:
+              حدد سعر ساعة اللعب لهذا الجهاز لوضع اللعب 2 Hands ووضع اللعب 4 Hands:
             </p>
             <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="سعر الساعة - فردي" htmlFor="sp-single">
+              <Field label="سعر الساعة - 2 Hands" htmlFor="sp-single">
                 <div className="relative flex items-center">
                   <Input
                     id="sp-single"
@@ -497,7 +497,7 @@ export function PricingTab({ data }: { data: SettingsBundle }) {
                   <span className="pointer-events-none absolute end-3 text-xs text-muted">{f.currencyLabel}</span>
                 </div>
               </Field>
-              <Field label="سعر الساعة - زوجي" htmlFor="sp-multi">
+              <Field label="سعر الساعة - 4 Hands" htmlFor="sp-multi">
                 <div className="relative flex items-center">
                   <Input
                     id="sp-multi"

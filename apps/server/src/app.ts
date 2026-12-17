@@ -10,6 +10,7 @@ import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { z, ZodError } from 'zod';
 import type { AppContext } from './context';
 import { bills, branches, events, users } from './db/schema';
+import { linkCheckin, linkStations } from './services/pointsLink';
 import {
   checkLockout,
   clearFailures,
@@ -167,6 +168,24 @@ export async function buildApp(ctx: AppContext) {
       throw new HttpError(401, 'access_code_invalid', 'Wrong shop code');
     }
   }
+
+  // ------------------------------------------------------------------ points site link
+  /** Only the points site's server knows this key; without it these routes do not exist. */
+  const linkKey = ctx.config.pointsLinkKey ? Buffer.from(ctx.config.pointsLinkKey) : null;
+  function requireLink(req: FastifyRequest) {
+    const given = req.headers['x-link-key'];
+    if (!linkKey || typeof given !== 'string') throw new HttpError(404, 'not_found', 'Not found');
+    const g = Buffer.from(given);
+    if (g.length !== linkKey.length || !timingSafeEqual(g, linkKey)) throw new HttpError(401, 'link_key_invalid', 'Wrong link key');
+  }
+  app.get('/api/points-link/stations', async (req) => {
+    requireLink(req);
+    return linkStations(ctx.db);
+  });
+  app.post('/api/points-link/checkin', async (req) => {
+    requireLink(req);
+    return linkCheckin(ctx, req.body);
+  });
 
   // ------------------------------------------------------------------ public
   app.get('/api/health', async () => ({ ok: true, mode: ctx.config.mode, now: now() }));

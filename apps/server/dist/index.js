@@ -622,9 +622,9 @@ function earnsReward(playedMs, afterMinutes) {
 }
 
 // src/app.ts
-import { and as and20, desc as desc5, eq as eq20, inArray as inArray15, isNull as isNull8, or as or4 } from "drizzle-orm";
+import { and as and21, desc as desc5, eq as eq21, inArray as inArray15, isNull as isNull9, or as or4 } from "drizzle-orm";
 import Fastify from "fastify";
-import { z as z17, ZodError } from "zod";
+import { z as z18, ZodError } from "zod";
 
 // src/db/schema.ts
 var schema_exports = {};
@@ -1107,6 +1107,56 @@ var events = pgTable(
   (t) => [index("events_branch_created_idx").on(t.branchId, t.createdAt), index("events_synced_idx").on(t.syncedAt)]
 );
 
+// src/services/pointsLink.ts
+import { and as and3, asc as asc3, eq as eq3, isNull } from "drizzle-orm";
+import { z as z4 } from "zod";
+
+// src/context.ts
+import { EventEmitter } from "node:events";
+
+// src/lib/ids.ts
+import { v7 } from "uuid";
+var newId = () => v7();
+
+// src/context.ts
+var systemClock = { now: () => Date.now() };
+var Bus = class extends EventEmitter {
+  publish(e) {
+    this.emit("event", e);
+  }
+  onEvent(fn) {
+    this.on("event", fn);
+    return () => this.off("event", fn);
+  }
+};
+async function mutate(ctx2, actor, fn) {
+  const pending = [];
+  const result = await ctx2.db.transaction(async (tx) => {
+    const record = async (e) => {
+      const row = {
+        id: newId(),
+        branchId: e.branchId ?? actor.branchId,
+        type: e.type,
+        entity: e.entity,
+        entityId: e.entityId ?? null,
+        payload: e.payload ?? {},
+        actorId: actor.id,
+        approvedBy: e.approvedBy ?? null,
+        reason: e.reason ?? null,
+        createdAt: new Date(ctx2.clock.now())
+      };
+      await tx.insert(events).values(row);
+      pending.push(row);
+    };
+    return fn(tx, record);
+  });
+  for (const e of pending) ctx2.bus.publish(e);
+  return result;
+}
+
+// src/services/common.ts
+import { and, asc, eq, inArray, or } from "drizzle-orm";
+
 // src/lib/auth.ts
 import { randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
@@ -1203,55 +1253,7 @@ function clearFailures(userId) {
   failures.delete(userId);
 }
 
-// src/services/checkout.ts
-import { and as and11, desc as desc3, eq as eq11, inArray as inArray8, isNull as isNull3, lt as lt4, or as or2, sql as sql4 } from "drizzle-orm";
-import { z as z9 } from "zod";
-
-// src/context.ts
-import { EventEmitter } from "node:events";
-
-// src/lib/ids.ts
-import { v7 } from "uuid";
-var newId = () => v7();
-
-// src/context.ts
-var systemClock = { now: () => Date.now() };
-var Bus = class extends EventEmitter {
-  publish(e) {
-    this.emit("event", e);
-  }
-  onEvent(fn) {
-    this.on("event", fn);
-    return () => this.off("event", fn);
-  }
-};
-async function mutate(ctx2, actor, fn) {
-  const pending = [];
-  const result = await ctx2.db.transaction(async (tx) => {
-    const record = async (e) => {
-      const row = {
-        id: newId(),
-        branchId: e.branchId ?? actor.branchId,
-        type: e.type,
-        entity: e.entity,
-        entityId: e.entityId ?? null,
-        payload: e.payload ?? {},
-        actorId: actor.id,
-        approvedBy: e.approvedBy ?? null,
-        reason: e.reason ?? null,
-        createdAt: new Date(ctx2.clock.now())
-      };
-      await tx.insert(events).values(row);
-      pending.push(row);
-    };
-    return fn(tx, record);
-  });
-  for (const e of pending) ctx2.bus.publish(e);
-  return result;
-}
-
 // src/services/common.ts
-import { and, asc, eq, inArray, or } from "drizzle-orm";
 async function getBranch(q, branchId) {
   const [row] = await q.select().from(branches).where(eq(branches.id, branchId));
   if (!row) throw notFound("branch");
@@ -1345,8 +1347,179 @@ async function resolveApproval(q, actor, needed, pin2, what) {
   throw new DomainError("approval_invalid", "Manager PIN is not valid");
 }
 
+// src/services/rewards.ts
+import { and as and2, asc as asc2, desc, eq as eq2, sql as sql2 } from "drizzle-orm";
+import { z as z3 } from "zod";
+async function customerForPhone(tx, branch, input) {
+  if (!input.phone?.trim()) return null;
+  const phone = normalizePhone(input.phone, branch.settings.rewards.countryCode);
+  if (!phone) {
+    if (input.strict) throw new DomainError("invalid_phone", "This phone number is not valid");
+    return null;
+  }
+  const name = input.name?.trim() || null;
+  await tx.insert(customers).values({ id: newId(), orgId: branch.orgId, name: name ?? phone, phone }).onConflictDoNothing({ target: [customers.orgId, customers.phone] });
+  const [c] = await tx.select({ id: customers.id, name: customers.name, phone: customers.phone }).from(customers).where(and2(eq2(customers.orgId, branch.orgId), eq2(customers.phone, phone)));
+  if (!c) throw notFound("customer");
+  if (name && c.name === phone) {
+    await tx.update(customers).set({ name, updatedAt: /* @__PURE__ */ new Date() }).where(eq2(customers.id, c.id));
+    return { id: c.id, name, phone };
+  }
+  return { id: c.id, name: c.name, phone };
+}
+var reasonText = (locale, minutes) => locale.startsWith("ar") ? `\u0645\u0643\u0627\u0641\u0623\u0629: ${minutes} \u062F\u0642\u064A\u0642\u0629 \u0645\u062C\u0627\u0646\u064A\u0629` : `Reward: ${minutes} free minutes`;
+async function oldestAvailable(q, branchId, customerId) {
+  const [r] = await q.select().from(rewards).where(and2(eq2(rewards.branchId, branchId), eq2(rewards.customerId, customerId), eq2(rewards.status, "available"))).orderBy(asc2(rewards.createdAt)).limit(1);
+  return r;
+}
+async function billCustomer(q, branch, s, time) {
+  if (!s.customerId) return { customer: null, reward: null };
+  const [c] = await q.select({ id: customers.id, name: customers.name, phone: customers.phone }).from(customers).where(eq2(customers.id, s.customerId));
+  if (!c?.phone) return { customer: null, reward: null };
+  const r = await oldestAvailable(q, branch.id, c.id);
+  const value = r ? freeTimeValue(time.total, time.billableMs, r.minutes) : 0;
+  return {
+    customer: { id: c.id, name: c.name, phone: c.phone },
+    reward: r && value > 0 ? { id: r.id, minutes: r.minutes, value } : null
+  };
+}
+async function rewardDiscount(tx, branch, s, time, rewardId) {
+  if (!s.customerId) throw new DomainError("reward_no_customer", "Register the customer\u2019s phone number to use a reward");
+  const [r] = await tx.select().from(rewards).where(and2(eq2(rewards.id, rewardId), eq2(rewards.branchId, branch.id), eq2(rewards.customerId, s.customerId), eq2(rewards.status, "available")));
+  if (!r) throw new DomainError("reward_unavailable", "This reward is not available");
+  const value = freeTimeValue(time.total, time.billableMs, r.minutes);
+  if (value <= 0) throw new DomainError("reward_no_value", "There is no play time to take the free time off");
+  return { id: r.id, minutes: r.minutes, value, reason: reasonText(branch.locale, r.minutes) };
+}
+async function useReward(tx, record, id, billId, sessionId, now) {
+  const used = await tx.update(rewards).set({ status: "used", usedAt: new Date(now), usedSessionId: sessionId, usedBillId: billId, updatedAt: new Date(now) }).where(and2(eq2(rewards.id, id), eq2(rewards.status, "available"))).returning({ id: rewards.id });
+  if (!used.length) throw new DomainError("reward_unavailable", "This reward was already used");
+  await record({ type: "reward.used", entity: "reward", entityId: id, payload: { billId, sessionId } });
+}
+async function earnReward(tx, record, branch, s, playedMs, day, now) {
+  const policy = branch.settings.rewards;
+  if (!policy.enabled || !s.customerId || !earnsReward(playedMs, policy.afterMinutes)) return null;
+  const id = newId();
+  const playedMinutes = Math.floor(playedMs / 6e4);
+  const added = await tx.insert(rewards).values({ id, branchId: branch.id, customerId: s.customerId, earnedSessionId: s.id, earnedDay: day, minutes: policy.freeMinutes, playedMinutes }).onConflictDoNothing({ target: rewards.earnedSessionId }).returning({ id: rewards.id });
+  if (!added.length) return null;
+  const [c] = await tx.select({ name: customers.name, phone: customers.phone }).from(customers).where(eq2(customers.id, s.customerId));
+  await record({ type: "reward.earned", entity: "reward", entityId: id, payload: { customerId: s.customerId, sessionId: s.id, playedMinutes, minutes: policy.freeMinutes } });
+  return { id, minutes: policy.freeMinutes, playedMinutes, name: c?.name ?? "", phone: c?.phone ?? "" };
+}
+var rewardsQuery = z3.object({
+  status: z3.enum(["available", "used", "void", "all"]).default("all"),
+  limit: z3.coerce.number().int().min(1).max(500).default(200)
+});
+async function listRewards(q, branchId, raw) {
+  const input = rewardsQuery.parse(raw);
+  const rows = await q.select({
+    id: rewards.id,
+    customerId: rewards.customerId,
+    name: customers.name,
+    phone: customers.phone,
+    minutes: rewards.minutes,
+    playedMinutes: rewards.playedMinutes,
+    status: rewards.status,
+    earnedDay: rewards.earnedDay,
+    earnedAt: rewards.createdAt,
+    usedAt: rewards.usedAt,
+    notifiedAt: rewards.notifiedAt,
+    voidReason: rewards.voidReason
+  }).from(rewards).innerJoin(customers, eq2(customers.id, rewards.customerId)).where(and2(eq2(rewards.branchId, branchId), input.status === "all" ? void 0 : eq2(rewards.status, input.status))).orderBy(sql2`case when ${rewards.status} = 'available' then 0 else 1 end`, desc(rewards.createdAt)).limit(input.limit);
+  return rows.map((r) => ({ ...r, earnedAt: r.earnedAt.getTime(), usedAt: r.usedAt?.getTime() ?? null, notifiedAt: r.notifiedAt?.getTime() ?? null }));
+}
+async function lookupCustomer(q, branchId, rawPhone) {
+  const branch = await getBranch(q, branchId);
+  const phone = normalizePhone(typeof rawPhone === "string" ? rawPhone : "", branch.settings.rewards.countryCode);
+  if (!phone) return null;
+  const [c] = await q.select({ id: customers.id, name: customers.name }).from(customers).where(and2(eq2(customers.orgId, branch.orgId), eq2(customers.phone, phone)));
+  if (!c) return { phone, name: null, available: 0 };
+  const open = await q.select({ id: rewards.id }).from(rewards).where(and2(eq2(rewards.branchId, branchId), eq2(rewards.customerId, c.id), eq2(rewards.status, "available")));
+  return { phone, name: c.name, available: open.length };
+}
+async function markRewardNotified(ctx2, actor, id) {
+  return mutate(ctx2, actor, async (tx, record) => {
+    const now = ctx2.clock.now();
+    const [r] = await tx.update(rewards).set({ notifiedAt: new Date(now), updatedAt: new Date(now) }).where(and2(eq2(rewards.id, id), eq2(rewards.branchId, actor.branchId))).returning({ id: rewards.id });
+    if (!r) throw notFound("reward");
+    await record({ type: "reward.notified", entity: "reward", entityId: id });
+    return { id };
+  });
+}
+var voidRewardInput = z3.object({ reason: z3.string().trim().min(3).max(200) });
+async function voidReward(ctx2, actor, id, raw) {
+  const input = voidRewardInput.parse(raw);
+  return mutate(ctx2, actor, async (tx, record) => {
+    const now = ctx2.clock.now();
+    const [r] = await tx.update(rewards).set({ status: "void", voidReason: input.reason, updatedAt: new Date(now) }).where(and2(eq2(rewards.id, id), eq2(rewards.branchId, actor.branchId), eq2(rewards.status, "available"))).returning({ id: rewards.id });
+    if (!r) throw new DomainError("reward_unavailable", "Only a reward that is still unused can be voided");
+    await record({ type: "reward.voided", entity: "reward", entityId: id, reason: input.reason });
+    return { id };
+  });
+}
+
+// src/services/pointsLink.ts
+async function linkBranchId(q) {
+  const [b] = await q.select({ id: branches.id }).from(branches).orderBy(asc3(branches.createdAt)).limit(1);
+  if (!b) throw new DomainError("no_branch", "No branch");
+  return b.id;
+}
+async function linkStations(q) {
+  const branchId = await linkBranchId(q);
+  const list = await q.select({ id: stations.id, name: stations.name, type: stations.type }).from(stations).where(and3(eq3(stations.branchId, branchId), eq3(stations.active, true), isNull(stations.archivedAt))).orderBy(asc3(stations.sort), asc3(stations.name));
+  const running = await q.select({ stationId: sessions.stationId }).from(sessions).where(and3(eq3(sessions.branchId, branchId), eq3(sessions.status, "running")));
+  const busy = new Set(running.map((r) => r.stationId));
+  return { stations: list.map((s) => ({ ...s, playing: busy.has(s.id) })) };
+}
+var linkCheckinInput = z4.object({
+  phone: z4.string().trim().min(6).max(20),
+  name: z4.string().trim().max(60).nullish(),
+  stationId: z4.string().uuid()
+});
+async function linkCheckin(ctx2, raw) {
+  const input = linkCheckinInput.parse(raw);
+  const branchId = await linkBranchId(ctx2.db);
+  return mutate(ctx2, { id: null, branchId }, async (tx, record) => {
+    const [st] = await tx.select({ id: stations.id, name: stations.name }).from(stations).where(and3(eq3(stations.id, input.stationId), eq3(stations.branchId, branchId)));
+    if (!st) throw new DomainError("station_unknown", "Unknown device");
+    const [s] = await tx.select().from(sessions).where(and3(eq3(sessions.stationId, st.id), eq3(sessions.status, "running")));
+    if (!s) throw new DomainError("station_idle", "This device is not playing yet");
+    const branch = await getBranch(tx, branchId);
+    const name = input.name && input.name !== "\u0644\u0627\u0639\u0628 GOAT" ? input.name : null;
+    const c = await customerForPhone(tx, branch, { phone: input.phone, name, strict: true });
+    if (!c) throw new DomainError("invalid_phone", "This phone number is not valid");
+    await tx.update(sessions).set({ customerId: c.id, label: s.label || name || null, updatedAt: new Date(ctx2.clock.now()) }).where(eq3(sessions.id, s.id));
+    await record({
+      type: "session.customer_set",
+      entity: "session",
+      entityId: s.id,
+      payload: { customerId: c.id, via: "points", phone: c.phone, stationName: st.name }
+    });
+    return { station: st.name, sessionId: s.id };
+  });
+}
+function pushPoints(ctx2, p) {
+  const key = ctx2.config.pointsLinkKey;
+  if (!key || p.playedMs <= 0) return;
+  const minutes = Math.floor(p.playedMs / 6e4);
+  if (minutes <= 0) return;
+  void fetch(`${ctx2.config.pointsUrl}/api/link/earn`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-link-key": key },
+    body: JSON.stringify({ phone: p.phone, name: p.name === p.phone ? "" : p.name, minutes, ref: p.sessionId, station: p.stationName ?? "" }),
+    signal: AbortSignal.timeout(15e3)
+  }).then((r) => {
+    if (!r.ok) console.error(`[points] earn failed ${r.status} for session ${p.sessionId}`);
+  }).catch((err) => console.error(`[points] earn failed for session ${p.sessionId}`, err));
+}
+
+// src/services/checkout.ts
+import { and as and12, desc as desc3, eq as eq12, inArray as inArray8, isNull as isNull4, lt as lt4, or as or2, sql as sql4 } from "drizzle-orm";
+import { z as z10 } from "zod";
+
 // src/services/carries.ts
-import { and as and2, eq as eq2, inArray as inArray2, lt } from "drizzle-orm";
+import { and as and4, eq as eq4, inArray as inArray2, lt } from "drizzle-orm";
 var AFTER_DAY_END = "after_day_end";
 var ZERO = { time: 0, items: 0, ms: 0 };
 function timelineAsOf(t, asOf) {
@@ -1380,12 +1553,12 @@ async function valueAsOf(q, bctx, s, segs, asOf) {
     } catch {
     }
   }
-  const rows = await q.select({ qty: orderItems.qty, unitPrice: orderItems.unitPrice }).from(orderItems).innerJoin(orders, eq2(orders.id, orderItems.orderId)).where(and2(eq2(orders.sessionId, s.id), eq2(orders.status, "open"), eq2(orderItems.voided, false), lt(orderItems.createdAt, new Date(asOf))));
+  const rows = await q.select({ qty: orderItems.qty, unitPrice: orderItems.unitPrice }).from(orderItems).innerJoin(orders, eq4(orders.id, orderItems.orderId)).where(and4(eq4(orders.sessionId, s.id), eq4(orders.status, "open"), eq4(orderItems.voided, false), lt(orderItems.createdAt, new Date(asOf))));
   const items = rows.reduce((sum, r) => sum + r.qty * r.unitPrice, 0);
   return { time, items, ms };
 }
 async function carryOpenSessions(tx, branch, day, asOf) {
-  const open = await tx.select().from(sessions).where(and2(eq2(sessions.branchId, branch.id), inArray2(sessions.status, ["running", "ended"])));
+  const open = await tx.select().from(sessions).where(and4(eq4(sessions.branchId, branch.id), inArray2(sessions.status, ["running", "ended"])));
   if (open.length === 0) return 0;
   const bctx = await loadBillingContext(tx, branch);
   const segs = await loadSegments(tx, open.map((s) => s.id));
@@ -1408,17 +1581,17 @@ async function reverseCarries(tx, branchId, sessionId, day) {
 }
 async function carriesOnDays(q, branchId, days) {
   if (days.length === 0) return [];
-  return q.select().from(dayCarries).where(and2(eq2(dayCarries.branchId, branchId), inArray2(dayCarries.businessDay, days)));
+  return q.select().from(dayCarries).where(and4(eq4(dayCarries.branchId, branchId), inArray2(dayCarries.businessDay, days)));
 }
 
 // src/services/controllers.ts
-import { and as and4, asc as asc2, eq as eq4, inArray as inArray4, lte, max } from "drizzle-orm";
-import { z as z3 } from "zod";
+import { and as and6, asc as asc4, eq as eq6, inArray as inArray4, lte, max } from "drizzle-orm";
+import { z as z5 } from "zod";
 
 // src/services/stations.ts
-import { and as and3, eq as eq3, inArray as inArray3 } from "drizzle-orm";
+import { and as and5, eq as eq5, inArray as inArray3 } from "drizzle-orm";
 async function getStation(q, branchId, id) {
-  const [s] = await q.select().from(stations).where(and3(eq3(stations.id, id), eq3(stations.branchId, branchId)));
+  const [s] = await q.select().from(stations).where(and5(eq5(stations.id, id), eq5(stations.branchId, branchId)));
   if (!s) throw notFound("station");
   return s;
 }
@@ -1428,14 +1601,14 @@ function assertUsable(st, mode) {
   if (mode && !st.modes.includes(mode)) throw new DomainError("invalid_mode", `Station does not offer mode "${mode}"`, { mode });
 }
 async function assertFree(q, stationId) {
-  const [busy] = await q.select({ id: sessions.id }).from(sessions).where(and3(eq3(sessions.stationId, stationId), eq3(sessions.status, "running")));
+  const [busy] = await q.select({ id: sessions.id }).from(sessions).where(and5(eq5(sessions.stationId, stationId), eq5(sessions.status, "running")));
   if (busy) throw new DomainError("station_busy", "Station already has a running session", { sessionId: busy.id });
 }
 async function holdingReservation(q, branch, stationId, now) {
   const rows = await q.select().from(reservations).where(
-    and3(
-      eq3(reservations.branchId, branch.id),
-      eq3(reservations.stationId, stationId),
+    and5(
+      eq5(reservations.branchId, branch.id),
+      eq5(reservations.stationId, stationId),
       inArray3(reservations.status, ["confirmed"])
     )
   );
@@ -1449,15 +1622,15 @@ async function holdingReservation(q, branch, stationId, now) {
 }
 
 // src/services/controllers.ts
-var addControllersInput = z3.object({ count: z3.number().int().min(1).max(50) });
-var chargeInput = z3.object({ minutes: z3.number().int().min(5).max(24 * 60).optional() });
-var assignInput = z3.object({ stationId: z3.uuid().nullable() });
-var brokenInput = z3.object({ broken: z3.boolean(), note: z3.string().trim().max(200).nullish() });
+var addControllersInput = z5.object({ count: z5.number().int().min(1).max(50) });
+var chargeInput = z5.object({ minutes: z5.number().int().min(5).max(24 * 60).optional() });
+var assignInput = z5.object({ stationId: z5.uuid().nullable() });
+var brokenInput = z5.object({ broken: z5.boolean(), note: z5.string().trim().max(200).nullish() });
 async function listControllers(q, branchId) {
-  return q.select().from(controllers).where(and4(eq4(controllers.branchId, branchId), eq4(controllers.active, true))).orderBy(asc2(controllers.number));
+  return q.select().from(controllers).where(and6(eq6(controllers.branchId, branchId), eq6(controllers.active, true))).orderBy(asc4(controllers.number));
 }
 async function getController(q, branchId, id) {
-  const [c] = await q.select().from(controllers).where(and4(eq4(controllers.id, id), eq4(controllers.branchId, branchId)));
+  const [c] = await q.select().from(controllers).where(and6(eq6(controllers.id, id), eq6(controllers.branchId, branchId)));
   if (!c) throw notFound("controller");
   return c;
 }
@@ -1465,7 +1638,7 @@ var like = (c) => ({ status: c.status, stationId: c.stationId, readyAt: c.readyA
 async function addControllers(ctx2, actor, raw) {
   const input = addControllersInput.parse(raw);
   return mutate(ctx2, actor, async (tx, record) => {
-    const [{ top } = { top: 0 }] = await tx.select({ top: max(controllers.number) }).from(controllers).where(eq4(controllers.branchId, actor.branchId));
+    const [{ top } = { top: 0 }] = await tx.select({ top: max(controllers.number) }).from(controllers).where(eq6(controllers.branchId, actor.branchId));
     const first = (top ?? 0) + 1;
     const rows = Array.from({ length: input.count }, (_, i) => ({ id: newId(), branchId: actor.branchId, number: first + i }));
     await tx.insert(controllers).values(rows);
@@ -1477,7 +1650,7 @@ async function deleteController(ctx2, actor, id) {
   return mutate(ctx2, actor, async (tx, record) => {
     const c = await getController(tx, actor.branchId, id);
     if (c.stationId) throw new DomainError("controller_in_use", `Controller ${c.number} is with a station \u2014 put it back on the shelf first`, { number: c.number });
-    await tx.delete(controllers).where(eq4(controllers.id, id));
+    await tx.delete(controllers).where(eq6(controllers.id, id));
     await record({ type: "controller.deleted", entity: "controller", entityId: id, payload: { number: c.number } });
     return { id, number: c.number };
   });
@@ -1491,7 +1664,7 @@ async function chargeController(ctx2, actor, id, raw) {
     if (c.status === "broken") throw new DomainError("controller_broken", "Controller is marked broken");
     const minutes = input.minutes ?? branch.settings.controllers.chargeMinutes;
     const readyAt = now + minutes * MINUTE;
-    await tx.update(controllers).set({ status: "charging", stationId: null, chargingSince: new Date(now), readyAt: new Date(readyAt), updatedAt: new Date(now) }).where(eq4(controllers.id, id));
+    await tx.update(controllers).set({ status: "charging", stationId: null, chargingSince: new Date(now), readyAt: new Date(readyAt), updatedAt: new Date(now) }).where(eq6(controllers.id, id));
     await record({
       type: "controller.charging",
       entity: "controller",
@@ -1506,7 +1679,7 @@ async function readyController(ctx2, actor, id) {
     const now = ctx2.clock.now();
     const c = await getController(tx, actor.branchId, id);
     if (c.status !== "charging") throw new DomainError("controller_not_charging", "Controller is not charging");
-    await tx.update(controllers).set({ status: "ready", chargingSince: null, readyAt: null, updatedAt: new Date(now) }).where(eq4(controllers.id, id));
+    await tx.update(controllers).set({ status: "ready", chargingSince: null, readyAt: null, updatedAt: new Date(now) }).where(eq6(controllers.id, id));
     await record({ type: "controller.charged", entity: "controller", entityId: id, payload: { number: c.number, early: true } });
     return { id };
   });
@@ -1521,7 +1694,7 @@ async function assignController(ctx2, actor, id, raw) {
       throw new DomainError("controller_charging", "Controller is still charging", { readyAt: c.readyAt?.getTime() ?? null });
     }
     if (input.stationId) await getStation(tx, actor.branchId, input.stationId);
-    await tx.update(controllers).set({ status: "ready", stationId: input.stationId, chargingSince: null, readyAt: null, updatedAt: new Date(now) }).where(eq4(controllers.id, id));
+    await tx.update(controllers).set({ status: "ready", stationId: input.stationId, chargingSince: null, readyAt: null, updatedAt: new Date(now) }).where(eq6(controllers.id, id));
     await record({
       type: "controller.assigned",
       entity: "controller",
@@ -1543,7 +1716,7 @@ async function setControllerBroken(ctx2, actor, id, raw) {
       readyAt: null,
       note: input.broken ? input.note ?? null : null,
       updatedAt: new Date(now)
-    }).where(eq4(controllers.id, id));
+    }).where(eq6(controllers.id, id));
     await record({
       type: input.broken ? "controller.broken" : "controller.fixed",
       entity: "controller",
@@ -1556,7 +1729,7 @@ async function setControllerBroken(ctx2, actor, id, raw) {
 }
 async function handOverControllers(tx, record, branchId, stationId, ids, now, sessionId) {
   if (ids.length === 0) return;
-  const rows = await tx.select().from(controllers).where(and4(eq4(controllers.branchId, branchId), inArray4(controllers.id, ids)));
+  const rows = await tx.select().from(controllers).where(and6(eq6(controllers.branchId, branchId), inArray4(controllers.id, ids)));
   if (rows.length !== new Set(ids).size) throw notFound("controller");
   for (const c of rows) {
     if (!c.active || c.status === "broken") throw new DomainError("controller_broken", `Controller ${c.number} is broken`, { number: c.number });
@@ -1573,21 +1746,21 @@ async function handOverControllers(tx, record, branchId, stationId, ids, now, se
   });
 }
 async function moveStationControllers(tx, from, to, now) {
-  await tx.update(controllers).set({ stationId: to, updatedAt: new Date(now) }).where(eq4(controllers.stationId, from));
+  await tx.update(controllers).set({ stationId: to, updatedAt: new Date(now) }).where(eq6(controllers.stationId, from));
 }
 async function returnStationControllers(tx, record, branch, stationId, now, sessionId) {
   if (!branch.settings.controllers.returnOnEnd) return;
-  const back = await tx.update(controllers).set({ stationId: null, updatedAt: new Date(now) }).where(and4(eq4(controllers.branchId, branch.id), eq4(controllers.stationId, stationId))).returning({ number: controllers.number });
+  const back = await tx.update(controllers).set({ stationId: null, updatedAt: new Date(now) }).where(and6(eq6(controllers.branchId, branch.id), eq6(controllers.stationId, stationId))).returning({ number: controllers.number });
   if (back.length) {
     await record({ type: "controller.returned", entity: "session", entityId: sessionId, payload: { numbers: back.map((c) => c.number) } });
   }
 }
 async function sweepCharged(ctx2, branchId) {
   const now = ctx2.clock.now();
-  const due = await ctx2.db.select().from(controllers).where(and4(eq4(controllers.branchId, branchId), eq4(controllers.status, "charging"), lte(controllers.readyAt, new Date(now))));
+  const due = await ctx2.db.select().from(controllers).where(and6(eq6(controllers.branchId, branchId), eq6(controllers.status, "charging"), lte(controllers.readyAt, new Date(now))));
   for (const c of due) {
     await mutate(ctx2, { id: null, branchId }, async (tx, record) => {
-      const res = await tx.update(controllers).set({ status: "ready", chargingSince: null, readyAt: null, updatedAt: new Date(now) }).where(and4(eq4(controllers.id, c.id), eq4(controllers.status, "charging"))).returning({ id: controllers.id });
+      const res = await tx.update(controllers).set({ status: "ready", chargingSince: null, readyAt: null, updatedAt: new Date(now) }).where(and6(eq6(controllers.id, c.id), eq6(controllers.status, "charging"))).returning({ id: controllers.id });
       if (res.length) await record({ type: "controller.charged", entity: "controller", entityId: c.id, payload: { number: c.number } });
     });
   }
@@ -1595,19 +1768,19 @@ async function sweepCharged(ctx2, branchId) {
 }
 
 // src/services/days.ts
-import { and as and7, eq as eq7, gte as gte2, inArray as inArray6, lt as lt3 } from "drizzle-orm";
+import { and as and9, eq as eq9, gte as gte2, inArray as inArray6, lt as lt3 } from "drizzle-orm";
 import { DateTime as DateTime3 } from "luxon";
-import { z as z5 } from "zod";
+import { z as z7 } from "zod";
 
 // src/services/shifts.ts
-import { and as and6, desc, eq as eq6, isNull } from "drizzle-orm";
-import { z as z4 } from "zod";
+import { and as and8, desc as desc2, eq as eq8, isNull as isNull2 } from "drizzle-orm";
+import { z as z6 } from "zod";
 
 // src/services/ledger.ts
-import { and as and5, asc as asc3, eq as eq5, gte, inArray as inArray5, lt as lt2 } from "drizzle-orm";
+import { and as and7, asc as asc5, eq as eq7, gte, inArray as inArray5, lt as lt2 } from "drizzle-orm";
 import { DateTime as DateTime2 } from "luxon";
 async function archivedDays(q, branchId) {
-  const rows = await q.select({ day: businessDays.day }).from(businessDays).where(and5(eq5(businessDays.branchId, branchId), eq5(businessDays.archived, true)));
+  const rows = await q.select({ day: businessDays.day }).from(businessDays).where(and7(eq7(businessDays.branchId, branchId), eq7(businessDays.archived, true)));
   return new Set(rows.map((r) => r.day));
 }
 async function isArchived(q, branchId, day) {
@@ -1620,7 +1793,7 @@ function byMethod(rows) {
 }
 async function sessionsLog(q, branchId, day) {
   if (await isArchived(q, branchId, day)) return [];
-  const rows = await q.select().from(bills).where(and5(eq5(bills.branchId, branchId), eq5(bills.businessDay, day), eq5(bills.status, "paid"))).orderBy(asc3(bills.createdAt));
+  const rows = await q.select().from(bills).where(and7(eq7(bills.branchId, branchId), eq7(bills.businessDay, day), eq7(bills.status, "paid"))).orderBy(asc5(bills.createdAt));
   const pays = rows.length ? await q.select({ billId: payments.billId, method: payments.method, amount: payments.amount, day: payments.businessDay }).from(payments).where(inArray5(payments.billId, rows.map((b) => b.id))) : [];
   const earlier = await carriedSoFar(q, rows.map((b) => b.sessionId).filter((x) => !!x));
   const billRows = rows.map((b) => {
@@ -1657,7 +1830,7 @@ async function sessionsLog(q, branchId, day) {
   const carries = await carriesOnDays(q, branchId, [day]);
   const carriedRows = [];
   if (carries.length) {
-    const sess = await q.select({ id: sessions.id, label: sessions.label, startedAt: sessions.startedAt, status: sessions.status, billId: sessions.billId, closedAt: sessions.closedAt, sessionEnd: sessions.endedAt, stationName: stations.name }).from(sessions).leftJoin(stations, eq5(stations.id, sessions.stationId)).where(inArray5(sessions.id, carries.map((c) => c.sessionId)));
+    const sess = await q.select({ id: sessions.id, label: sessions.label, startedAt: sessions.startedAt, status: sessions.status, billId: sessions.billId, closedAt: sessions.closedAt, sessionEnd: sessions.endedAt, stationName: stations.name }).from(sessions).leftJoin(stations, eq7(stations.id, sessions.stationId)).where(inArray5(sessions.id, carries.map((c) => c.sessionId)));
     const byId = new Map(sess.map((x) => [x.id, x]));
     const billIds = sess.map((x) => x.billId).filter((x) => !!x);
     const [billRows2, billPays] = billIds.length ? await Promise.all([
@@ -1701,7 +1874,7 @@ async function sessionsLog(q, branchId, day) {
   return [...billRows, ...carriedRows];
 }
 async function dayEnd(q, branchId, day) {
-  const [row] = await q.select().from(businessDays).where(and5(eq5(businessDays.branchId, branchId), eq5(businessDays.day, day)));
+  const [row] = await q.select().from(businessDays).where(and7(eq7(businessDays.branchId, branchId), eq7(businessDays.day, day)));
   if (!row?.closedAt) return null;
   if (!row.auto) return row.closedAt.getTime();
   const branch = await getBranch(q, branchId);
@@ -1729,8 +1902,8 @@ async function rangeReport(q, branchId, from, to) {
       itemsTotal: bills.itemsTotal,
       discount: bills.discountAmount,
       total: bills.total
-    }).from(bills).where(and5(eq5(bills.branchId, branchId), eq5(bills.status, "paid"), gte(bills.businessDay, from), lt2(bills.businessDay, until))),
-    q.select({ day: payments.businessDay, method: payments.method, amount: payments.amount }).from(payments).where(and5(eq5(payments.branchId, branchId), gte(payments.businessDay, from), lt2(payments.businessDay, until)))
+    }).from(bills).where(and7(eq7(bills.branchId, branchId), eq7(bills.status, "paid"), gte(bills.businessDay, from), lt2(bills.businessDay, until))),
+    q.select({ day: payments.businessDay, method: payments.method, amount: payments.amount }).from(payments).where(and7(eq7(payments.branchId, branchId), gte(payments.businessDay, from), lt2(payments.businessDay, until)))
   ]);
   const days = /* @__PURE__ */ new Map();
   const row = (day) => {
@@ -1788,26 +1961,26 @@ async function rangeReport(q, branchId, from, to) {
 }
 
 // src/services/shifts.ts
-var openShiftInput = z4.object({ openingFloat: z4.number().int().min(0) });
+var openShiftInput = z6.object({ openingFloat: z6.number().int().min(0) });
 function closeShiftInputBase() {
-  return z4.object({
-    countedCash: z4.number().int().min(0),
-    note: z4.string().trim().max(300).nullish()
+  return z6.object({
+    countedCash: z6.number().int().min(0),
+    note: z6.string().trim().max(300).nullish()
   });
 }
 var closeShiftInput = closeShiftInputBase();
 async function shiftSummary(q, shiftId) {
-  const [s] = await q.select().from(shifts).where(eq6(shifts.id, shiftId));
+  const [s] = await q.select().from(shifts).where(eq8(shifts.id, shiftId));
   if (!s) return null;
-  const rows = await q.select().from(payments).where(eq6(payments.shiftId, shiftId));
+  const rows = await q.select().from(payments).where(eq8(payments.shiftId, shiftId));
   const byMethod2 = { cash: 0, card: 0, wallet: 0 };
   let refunds = 0;
   for (const p of rows) {
     byMethod2[p.method] = (byMethod2[p.method] ?? 0) + p.amount;
     if (p.amount < 0) refunds += -p.amount;
   }
-  const [u] = await q.select({ name: users.name }).from(users).where(eq6(users.id, s.userId));
-  const taken = await q.select({ id: cashWithdrawals.id, amount: cashWithdrawals.amount, note: cashWithdrawals.note, createdAt: cashWithdrawals.createdAt }).from(cashWithdrawals).where(and6(eq6(cashWithdrawals.shiftId, shiftId), eq6(cashWithdrawals.status, "active"))).orderBy(cashWithdrawals.createdAt);
+  const [u] = await q.select({ name: users.name }).from(users).where(eq8(users.id, s.userId));
+  const taken = await q.select({ id: cashWithdrawals.id, amount: cashWithdrawals.amount, note: cashWithdrawals.note, createdAt: cashWithdrawals.createdAt }).from(cashWithdrawals).where(and8(eq8(cashWithdrawals.shiftId, shiftId), eq8(cashWithdrawals.status, "active"))).orderBy(cashWithdrawals.createdAt);
   const withdrawn = taken.reduce((a, w) => a + w.amount, 0);
   return {
     ...s,
@@ -1821,7 +1994,7 @@ async function shiftSummary(q, shiftId) {
   };
 }
 async function uncountedShifts(q, branchId) {
-  const rows = await q.select({ id: shifts.id, userId: shifts.userId, businessDay: shifts.businessDay, closedAt: shifts.closedAt, expectedCash: shifts.expectedCash, userName: users.name }).from(shifts).leftJoin(users, eq6(users.id, shifts.userId)).where(and6(eq6(shifts.branchId, branchId), eq6(shifts.status, "closed"), isNull(shifts.countedCash), isNull(shifts.closedBy))).orderBy(desc(shifts.closedAt)).limit(5);
+  const rows = await q.select({ id: shifts.id, userId: shifts.userId, businessDay: shifts.businessDay, closedAt: shifts.closedAt, expectedCash: shifts.expectedCash, userName: users.name }).from(shifts).leftJoin(users, eq8(users.id, shifts.userId)).where(and8(eq8(shifts.branchId, branchId), eq8(shifts.status, "closed"), isNull2(shifts.countedCash), isNull2(shifts.closedBy))).orderBy(desc2(shifts.closedAt)).limit(5);
   const hidden = await archivedDays(q, branchId);
   return rows.filter((r) => !hidden.has(r.businessDay)).map((r) => ({ id: r.id, userName: r.userName ?? "", businessDay: r.businessDay, closedAt: r.closedAt?.getTime() ?? null, expectedCash: r.expectedCash ?? 0 }));
 }
@@ -1857,7 +2030,7 @@ async function rollShiftAtDayEnd(tx, record, branchId, nextDay2, now) {
   const s = await openShift(tx, branchId);
   if (!s) return null;
   const summary = await shiftSummary(tx, s.id);
-  await tx.update(shifts).set({ status: "closed", closedAt: new Date(now), closedBy: null, expectedCash: summary.expectedCash, countedCash: null, variance: null }).where(and6(eq6(shifts.id, s.id), eq6(shifts.status, "open")));
+  await tx.update(shifts).set({ status: "closed", closedAt: new Date(now), closedBy: null, expectedCash: summary.expectedCash, countedCash: null, variance: null }).where(and8(eq8(shifts.id, s.id), eq8(shifts.status, "open")));
   await record({ type: "shift.closed", entity: "shift", entityId: s.id, payload: { expectedCash: summary.expectedCash, auto: true } });
   const id = newId();
   await tx.insert(shifts).values({
@@ -1876,13 +2049,13 @@ var countShiftInput = closeShiftInputBase();
 async function countClosedShift(ctx2, actor, shiftId, raw) {
   const input = countShiftInput.parse(raw);
   return mutate(ctx2, actor, async (tx, record) => {
-    const [s] = await tx.select().from(shifts).where(and6(eq6(shifts.id, shiftId), eq6(shifts.branchId, actor.branchId)));
+    const [s] = await tx.select().from(shifts).where(and8(eq8(shifts.id, shiftId), eq8(shifts.branchId, actor.branchId)));
     if (!s) throw notFound("shift");
     if (s.status !== "closed") throw new DomainError("shift_not_closed", "This shift is still open \u2014 close it with a count instead");
     if (s.countedCash != null) throw new DomainError("shift_already_counted", "This shift was already counted");
     const expected = s.expectedCash ?? (await shiftSummary(tx, s.id)).expectedCash;
     const variance = input.countedCash - expected;
-    await tx.update(shifts).set({ countedCash: input.countedCash, variance, expectedCash: expected, note: input.note ?? s.note }).where(and6(eq6(shifts.id, s.id), isNull(shifts.countedCash)));
+    await tx.update(shifts).set({ countedCash: input.countedCash, variance, expectedCash: expected, note: input.note ?? s.note }).where(and8(eq8(shifts.id, s.id), isNull2(shifts.countedCash)));
     await record({ type: "shift.counted", entity: "shift", entityId: s.id, payload: { expectedCash: expected, countedCash: input.countedCash, variance }, reason: input.note ?? null });
     return { id: s.id, expectedCash: expected, countedCash: input.countedCash, variance };
   });
@@ -1900,7 +2073,7 @@ async function closeOpenShift(tx, record, actor, input, now) {
     countedCash: input.countedCash,
     variance,
     note: input.note ?? null
-  }).where(and6(eq6(shifts.id, s.id), eq6(shifts.status, "open")));
+  }).where(and8(eq8(shifts.id, s.id), eq8(shifts.status, "open")));
   await record({
     type: "shift.closed",
     entity: "shift",
@@ -1912,13 +2085,13 @@ async function closeOpenShift(tx, record, actor, input, now) {
 }
 
 // src/services/days.ts
-var closeDayInput = z5.object({
-  counts: z5.array(z5.object({ productId: z5.uuid(), countedQty: z5.number().int().min(0) })).max(500).default([]),
+var closeDayInput = z7.object({
+  counts: z7.array(z7.object({ productId: z7.uuid(), countedQty: z7.number().int().min(0) })).max(500).default([]),
   /** The cash counted in the drawer: closes the open shift in the same step ("end the day"). */
   shift: closeShiftInput.nullish()
 });
 async function getDayRow(q, branchId, day) {
-  const [row] = await q.select().from(businessDays).where(and7(eq7(businessDays.branchId, branchId), eq7(businessDays.day, day)));
+  const [row] = await q.select().from(businessDays).where(and9(eq9(businessDays.branchId, branchId), eq9(businessDays.day, day)));
   return row ?? null;
 }
 async function buildDayReport(q, branch, day, now) {
@@ -1926,11 +2099,11 @@ async function buildDayReport(q, branch, day, now) {
   if (!row) throw notFound("business day");
   const until = row.closedAt ?? new Date(now);
   const [dayBills, dayPayments, dayShifts, allStations, counts] = await Promise.all([
-    q.select().from(bills).where(and7(eq7(bills.branchId, branch.id), eq7(bills.businessDay, day), eq7(bills.status, "paid"))),
-    q.select().from(payments).where(and7(eq7(payments.branchId, branch.id), eq7(payments.businessDay, day))),
-    q.select().from(shifts).where(and7(eq7(shifts.branchId, branch.id), eq7(shifts.businessDay, day))),
-    q.select().from(stations).where(eq7(stations.branchId, branch.id)),
-    q.select().from(stockMovements).where(and7(eq7(stockMovements.branchId, branch.id), eq7(stockMovements.businessDay, day), eq7(stockMovements.reason, "count")))
+    q.select().from(bills).where(and9(eq9(bills.branchId, branch.id), eq9(bills.businessDay, day), eq9(bills.status, "paid"))),
+    q.select().from(payments).where(and9(eq9(payments.branchId, branch.id), eq9(payments.businessDay, day))),
+    q.select().from(shifts).where(and9(eq9(shifts.branchId, branch.id), eq9(shifts.businessDay, day))),
+    q.select().from(stations).where(eq9(stations.branchId, branch.id)),
+    q.select().from(stockMovements).where(and9(eq9(stockMovements.branchId, branch.id), eq9(stockMovements.businessDay, day), eq9(stockMovements.reason, "count")))
   ]);
   const revenue = { bills: dayBills.length, time: 0, items: 0, discounts: 0, rounding: 0, total: 0, carriedIn: 0, carriedOut: 0 };
   for (const b of dayBills) {
@@ -1988,7 +2161,7 @@ async function buildDayReport(q, branch, day, now) {
     return { stationId, name: s?.name ?? "?", type: s?.type ?? "", tier: s?.tier ?? "", minutes: Math.round(v.minutes), amount: v.amount };
   }).sort((a, b) => b.amount - a.amount);
   const billIds = dayBills.map((b) => b.id);
-  const soldItems = billIds.length ? await q.select({ productId: orderItems.productId, name: orderItems.name, qty: orderItems.qty, unitPrice: orderItems.unitPrice }).from(orderItems).innerJoin(orders, eq7(orders.id, orderItems.orderId)).where(and7(inArray6(orders.billId, billIds), eq7(orderItems.voided, false))) : [];
+  const soldItems = billIds.length ? await q.select({ productId: orderItems.productId, name: orderItems.name, qty: orderItems.qty, unitPrice: orderItems.unitPrice }).from(orderItems).innerJoin(orders, eq9(orders.id, orderItems.orderId)).where(and9(inArray6(orders.billId, billIds), eq9(orderItems.voided, false))) : [];
   const perProduct = /* @__PURE__ */ new Map();
   for (const i of soldItems) {
     const cur = perProduct.get(i.productId) ?? { name: i.name, qty: 0, amount: 0 };
@@ -1997,9 +2170,9 @@ async function buildDayReport(q, branch, day, now) {
     perProduct.set(i.productId, cur);
   }
   const voidEvents = await q.select().from(events).where(
-    and7(
-      eq7(events.branchId, branch.id),
-      eq7(events.type, "order.item_voided"),
+    and9(
+      eq9(events.branchId, branch.id),
+      eq9(events.type, "order.item_voided"),
       gte2(events.createdAt, row.openedAt),
       lt3(events.createdAt, until)
     )
@@ -2009,14 +2182,14 @@ async function buildDayReport(q, branch, day, now) {
     amount: voidEvents.reduce((s, e) => s + Number(e.payload.amount ?? 0), 0)
   };
   const range = businessDayRange(day, branch.timezone, branch.settings.day.cutoff);
-  const dayRes = await q.select().from(reservations).where(and7(eq7(reservations.branchId, branch.id), gte2(reservations.startAt, new Date(range.start)), lt3(reservations.startAt, new Date(range.end))));
-  const open = await q.select().from(sessions).where(and7(eq7(sessions.branchId, branch.id), inArray6(sessions.status, ["running", "ended"])));
+  const dayRes = await q.select().from(reservations).where(and9(eq9(reservations.branchId, branch.id), gte2(reservations.startAt, new Date(range.start)), lt3(reservations.startAt, new Date(range.end))));
+  const open = await q.select().from(sessions).where(and9(eq9(sessions.branchId, branch.id), inArray6(sessions.status, ["running", "ended"])));
   let runningValue = 0;
   if (open.length) {
     const bctx = await loadBillingContext(q, branch);
     const segs = await loadSegments(q, open.map((s) => s.id));
     const carried = await carriedSoFar(q, open.map((s) => s.id));
-    const openItems = await q.select({ qty: orderItems.qty, unitPrice: orderItems.unitPrice }).from(orderItems).innerJoin(orders, eq7(orders.id, orderItems.orderId)).where(and7(inArray6(orders.sessionId, open.map((s) => s.id)), eq7(orders.status, "open"), eq7(orderItems.voided, false)));
+    const openItems = await q.select({ qty: orderItems.qty, unitPrice: orderItems.unitPrice }).from(orderItems).innerJoin(orders, eq9(orders.id, orderItems.orderId)).where(and9(inArray6(orders.sessionId, open.map((s) => s.id)), eq9(orders.status, "open"), eq9(orderItems.voided, false)));
     runningValue += openItems.reduce((sum, i) => sum + i.qty * i.unitPrice, 0);
     for (const s of open) {
       const asOf = s.status === "running" ? now : s.endedAt?.getTime() ?? now;
@@ -2101,10 +2274,10 @@ async function closeDayTx(tx, record, ctx2, actor, opts) {
     const day = await currentDay(tx, branch, now);
     if (opts.shift && actor.id) await closeOpenShift(tx, record, actor, opts.shift, now);
     for (const c of opts.counts) {
-      const [p] = await tx.select().from(products).where(and7(eq7(products.id, c.productId), eq7(products.branchId, branch.id)));
+      const [p] = await tx.select().from(products).where(and9(eq9(products.id, c.productId), eq9(products.branchId, branch.id)));
       if (!p) throw notFound("product");
       const delta = c.countedQty - p.stockQty;
-      await tx.update(products).set({ stockQty: c.countedQty, updatedAt: new Date(now) }).where(eq7(products.id, p.id));
+      await tx.update(products).set({ stockQty: c.countedQty, updatedAt: new Date(now) }).where(eq9(products.id, p.id));
       await tx.insert(stockMovements).values({
         id: newId(),
         branchId: branch.id,
@@ -2120,9 +2293,9 @@ async function closeDayTx(tx, record, ctx2, actor, opts) {
     const clockDay = businessDayOf(now, branch.timezone, branch.settings.day.cutoff);
     const next = clockDay > day ? clockDay : nextDay(day);
     const rolled = opts.auto ? await rollShiftAtDayEnd(tx, record, branch.id, next, now) : null;
-    await tx.update(businessDays).set({ status: "closed", closedAt: new Date(now), closedBy: actor.id, auto: opts.auto }).where(and7(eq7(businessDays.branchId, branch.id), eq7(businessDays.day, day)));
+    await tx.update(businessDays).set({ status: "closed", closedAt: new Date(now), closedBy: actor.id, auto: opts.auto }).where(and9(eq9(businessDays.branchId, branch.id), eq9(businessDays.day, day)));
     const report = await buildDayReport(tx, branch, day, now);
-    await tx.update(businessDays).set({ report }).where(and7(eq7(businessDays.branchId, branch.id), eq7(businessDays.day, day)));
+    await tx.update(businessDays).set({ report }).where(and9(eq9(businessDays.branchId, branch.id), eq9(businessDays.day, day)));
     await tx.insert(businessDays).values({ id: newId(), branchId: branch.id, day: next, status: "open", openedAt: new Date(now) }).onConflictDoUpdate({
       target: [businessDays.branchId, businessDays.day],
       set: { status: "open", closedAt: null, closedBy: null, report: null }
@@ -2146,7 +2319,7 @@ async function endShiftAndDay(ctx2, actor, raw) {
   });
 }
 async function resetLedger(ctx2, actor, raw) {
-  z5.object({ confirm: z5.literal(true) }).parse(raw ?? {});
+  z7.object({ confirm: z7.literal(true) }).parse(raw ?? {});
   if (actor.role !== "owner") throw new DomainError("owner_only", "Only the owner can start the ledger from zero");
   return mutate(ctx2, actor, async (tx, record) => {
     const now = ctx2.clock.now();
@@ -2155,9 +2328,9 @@ async function resetLedger(ctx2, actor, raw) {
     const s = await openShift(tx, branch.id);
     if (s) {
       const summary = await shiftSummary(tx, s.id);
-      await tx.update(shifts).set({ status: "closed", closedAt: new Date(now), closedBy: actor.id, expectedCash: summary.expectedCash, countedCash: null, variance: null }).where(and7(eq7(shifts.id, s.id), eq7(shifts.status, "open")));
+      await tx.update(shifts).set({ status: "closed", closedAt: new Date(now), closedBy: actor.id, expectedCash: summary.expectedCash, countedCash: null, variance: null }).where(and9(eq9(shifts.id, s.id), eq9(shifts.status, "open")));
     }
-    await tx.update(businessDays).set({ status: "closed", closedAt: new Date(now), closedBy: actor.id, archived: true }).where(eq7(businessDays.branchId, branch.id));
+    await tx.update(businessDays).set({ status: "closed", closedAt: new Date(now), closedBy: actor.id, archived: true }).where(eq9(businessDays.branchId, branch.id));
     const clockDay = businessDayOf(now, branch.timezone, branch.settings.day.cutoff);
     const next = clockDay > day ? clockDay : nextDay(day);
     await tx.insert(businessDays).values({ id: newId(), branchId: branch.id, day: next, status: "open", openedAt: new Date(now) });
@@ -2191,30 +2364,30 @@ async function dayReport(q, branchId, day, now) {
   if (row.status === "closed" && row.report) {
     const saved = row.report;
     const [dayShifts, dayPayments] = await Promise.all([
-      q.select().from(shifts).where(and7(eq7(shifts.branchId, branchId), eq7(shifts.businessDay, target))),
-      q.select().from(payments).where(and7(eq7(payments.branchId, branchId), eq7(payments.businessDay, target)))
+      q.select().from(shifts).where(and9(eq9(shifts.branchId, branchId), eq9(shifts.businessDay, target))),
+      q.select().from(payments).where(and9(eq9(payments.branchId, branchId), eq9(payments.businessDay, target)))
     ]);
     return { ...saved, payments: paymentsSummary(dayPayments), shifts: await shiftsOfDay(q, dayShifts) };
   }
   return buildDayReport(q, branch, target, now);
 }
 async function listDays(q, branchId) {
-  return q.select({ day: businessDays.day, status: businessDays.status, openedAt: businessDays.openedAt, closedAt: businessDays.closedAt, auto: businessDays.auto }).from(businessDays).where(and7(eq7(businessDays.branchId, branchId), eq7(businessDays.archived, false))).orderBy(businessDays.day);
+  return q.select({ day: businessDays.day, status: businessDays.status, openedAt: businessDays.openedAt, closedAt: businessDays.closedAt, auto: businessDays.auto }).from(businessDays).where(and9(eq9(businessDays.branchId, branchId), eq9(businessDays.archived, false))).orderBy(businessDays.day);
 }
 
 // src/services/orders.ts
-import { and as and8, eq as eq8, inArray as inArray7, sql as sql2 } from "drizzle-orm";
-import { z as z6 } from "zod";
-var createOrderInput = z6.object({
+import { and as and10, eq as eq10, inArray as inArray7, sql as sql3 } from "drizzle-orm";
+import { z as z8 } from "zod";
+var createOrderInput = z8.object({
   /** null/absent → walk-in (counter) order. */
-  sessionId: z6.uuid().nullish(),
-  label: z6.string().trim().max(80).nullish(),
-  note: z6.string().trim().max(300).nullish(),
-  items: z6.array(z6.object({ productId: z6.uuid(), qty: z6.number().int().min(1).max(99) })).min(1).max(50)
+  sessionId: z8.uuid().nullish(),
+  label: z8.string().trim().max(80).nullish(),
+  note: z8.string().trim().max(300).nullish(),
+  items: z8.array(z8.object({ productId: z8.uuid(), qty: z8.number().int().min(1).max(99) })).min(1).max(50)
 });
-var voidItemInput = z6.object({
-  reason: z6.string().trim().min(3).max(200),
-  approvalPin: z6.string().nullish()
+var voidItemInput = z8.object({
+  reason: z8.string().trim().min(3).max(200),
+  approvalPin: z8.string().nullish()
 });
 var orderItemsInput = createOrderInput.shape.items;
 async function createOrder(ctx2, actor, raw) {
@@ -2223,7 +2396,7 @@ async function createOrder(ctx2, actor, raw) {
     const now = ctx2.clock.now();
     const branch = await getBranch(tx, actor.branchId);
     if (input.sessionId) {
-      const [s] = await tx.select({ status: sessions.status }).from(sessions).where(and8(eq8(sessions.id, input.sessionId), eq8(sessions.branchId, branch.id)));
+      const [s] = await tx.select({ status: sessions.status }).from(sessions).where(and10(eq10(sessions.id, input.sessionId), eq10(sessions.branchId, branch.id)));
       if (!s) throw notFound("session");
       if (s.status !== "running" && s.status !== "ended") throw new DomainError("session_closed", "Session is already closed");
     }
@@ -2232,7 +2405,7 @@ async function createOrder(ctx2, actor, raw) {
 }
 async function insertOrder(tx, record, branch, actor, input, now) {
   const ids = [...new Set(input.items.map((i) => i.productId))];
-  const prods = await tx.select().from(products).where(and8(inArray7(products.id, ids), eq8(products.branchId, branch.id)));
+  const prods = await tx.select().from(products).where(and10(inArray7(products.id, ids), eq10(products.branchId, branch.id)));
   const byId = new Map(prods.map((p) => [p.id, p]));
   for (const it of input.items) {
     const p = byId.get(it.productId);
@@ -2260,7 +2433,7 @@ async function insertOrder(tx, record, branch, actor, input, now) {
   for (const it of input.items) {
     const p = byId.get(it.productId);
     if (!p.trackStock) continue;
-    const [left] = await tx.update(products).set({ stockQty: sql2`${products.stockQty} - ${it.qty}` }).where(eq8(products.id, p.id)).returning({ qty: products.stockQty });
+    const [left] = await tx.update(products).set({ stockQty: sql3`${products.stockQty} - ${it.qty}` }).where(eq10(products.id, p.id)).returning({ qty: products.stockQty });
     stock.set(p.id, { productId: p.id, name: p.name, left: left?.qty ?? 0, lowAt: p.lowStockAt });
     await tx.insert(stockMovements).values({
       id: newId(),
@@ -2286,7 +2459,7 @@ async function voidOrderItem(ctx2, actor, itemId, raw) {
   return mutate(ctx2, actor, async (tx, record) => {
     const now = ctx2.clock.now();
     const branch = await getBranch(tx, actor.branchId);
-    const [row] = await tx.select({ item: orderItems, order: orders }).from(orderItems).innerJoin(orders, eq8(orders.id, orderItems.orderId)).where(and8(eq8(orderItems.id, itemId), eq8(orders.branchId, branch.id)));
+    const [row] = await tx.select({ item: orderItems, order: orders }).from(orderItems).innerJoin(orders, eq10(orders.id, orderItems.orderId)).where(and10(eq10(orderItems.id, itemId), eq10(orders.branchId, branch.id)));
     if (!row) throw notFound("order item");
     if (row.item.voided) throw new DomainError("already_voided", "Item is already voided");
     if (row.order.status !== "open") throw new DomainError("order_closed", "Order is already billed");
@@ -2297,10 +2470,10 @@ async function voidOrderItem(ctx2, actor, itemId, raw) {
       input.approvalPin,
       `void ${row.item.qty}\xD7 ${row.item.name}`
     );
-    await tx.update(orderItems).set({ voided: true, voidReason: input.reason, voidedBy: actor.id, voidedAt: new Date(now) }).where(eq8(orderItems.id, itemId));
-    const [p] = await tx.select().from(products).where(eq8(products.id, row.item.productId));
+    await tx.update(orderItems).set({ voided: true, voidReason: input.reason, voidedBy: actor.id, voidedAt: new Date(now) }).where(eq10(orderItems.id, itemId));
+    const [p] = await tx.select().from(products).where(eq10(products.id, row.item.productId));
     if (p?.trackStock) {
-      await tx.update(products).set({ stockQty: sql2`${products.stockQty} + ${row.item.qty}` }).where(eq8(products.id, p.id));
+      await tx.update(products).set({ stockQty: sql3`${products.stockQty} + ${row.item.qty}` }).where(eq10(products.id, p.id));
       await tx.insert(stockMovements).values({
         id: newId(),
         branchId: branch.id,
@@ -2312,9 +2485,9 @@ async function voidOrderItem(ctx2, actor, itemId, raw) {
         createdBy: actor.id
       });
     }
-    const remaining = await tx.select({ id: orderItems.id }).from(orderItems).where(and8(eq8(orderItems.orderId, row.order.id), eq8(orderItems.voided, false)));
+    const remaining = await tx.select({ id: orderItems.id }).from(orderItems).where(and10(eq10(orderItems.orderId, row.order.id), eq10(orderItems.voided, false)));
     if (remaining.length === 0) {
-      await tx.update(orders).set({ status: "void", updatedAt: new Date(now) }).where(eq8(orders.id, row.order.id));
+      await tx.update(orders).set({ status: "void", updatedAt: new Date(now) }).where(eq10(orders.id, row.order.id));
     }
     await record({
       type: "order.item_voided",
@@ -2328,162 +2501,50 @@ async function voidOrderItem(ctx2, actor, itemId, raw) {
   });
 }
 
-// src/services/rewards.ts
-import { and as and9, asc as asc4, desc as desc2, eq as eq9, sql as sql3 } from "drizzle-orm";
-import { z as z7 } from "zod";
-async function customerForPhone(tx, branch, input) {
-  if (!input.phone?.trim()) return null;
-  const phone = normalizePhone(input.phone, branch.settings.rewards.countryCode);
-  if (!phone) {
-    if (input.strict) throw new DomainError("invalid_phone", "This phone number is not valid");
-    return null;
-  }
-  const name = input.name?.trim() || null;
-  await tx.insert(customers).values({ id: newId(), orgId: branch.orgId, name: name ?? phone, phone }).onConflictDoNothing({ target: [customers.orgId, customers.phone] });
-  const [c] = await tx.select({ id: customers.id, name: customers.name, phone: customers.phone }).from(customers).where(and9(eq9(customers.orgId, branch.orgId), eq9(customers.phone, phone)));
-  if (!c) throw notFound("customer");
-  if (name && c.name === phone) {
-    await tx.update(customers).set({ name, updatedAt: /* @__PURE__ */ new Date() }).where(eq9(customers.id, c.id));
-    return { id: c.id, name, phone };
-  }
-  return { id: c.id, name: c.name, phone };
-}
-var reasonText = (locale, minutes) => locale.startsWith("ar") ? `\u0645\u0643\u0627\u0641\u0623\u0629: ${minutes} \u062F\u0642\u064A\u0642\u0629 \u0645\u062C\u0627\u0646\u064A\u0629` : `Reward: ${minutes} free minutes`;
-async function oldestAvailable(q, branchId, customerId) {
-  const [r] = await q.select().from(rewards).where(and9(eq9(rewards.branchId, branchId), eq9(rewards.customerId, customerId), eq9(rewards.status, "available"))).orderBy(asc4(rewards.createdAt)).limit(1);
-  return r;
-}
-async function billCustomer(q, branch, s, time) {
-  if (!s.customerId) return { customer: null, reward: null };
-  const [c] = await q.select({ id: customers.id, name: customers.name, phone: customers.phone }).from(customers).where(eq9(customers.id, s.customerId));
-  if (!c?.phone) return { customer: null, reward: null };
-  const r = await oldestAvailable(q, branch.id, c.id);
-  const value = r ? freeTimeValue(time.total, time.billableMs, r.minutes) : 0;
-  return {
-    customer: { id: c.id, name: c.name, phone: c.phone },
-    reward: r && value > 0 ? { id: r.id, minutes: r.minutes, value } : null
-  };
-}
-async function rewardDiscount(tx, branch, s, time, rewardId) {
-  if (!s.customerId) throw new DomainError("reward_no_customer", "Register the customer\u2019s phone number to use a reward");
-  const [r] = await tx.select().from(rewards).where(and9(eq9(rewards.id, rewardId), eq9(rewards.branchId, branch.id), eq9(rewards.customerId, s.customerId), eq9(rewards.status, "available")));
-  if (!r) throw new DomainError("reward_unavailable", "This reward is not available");
-  const value = freeTimeValue(time.total, time.billableMs, r.minutes);
-  if (value <= 0) throw new DomainError("reward_no_value", "There is no play time to take the free time off");
-  return { id: r.id, minutes: r.minutes, value, reason: reasonText(branch.locale, r.minutes) };
-}
-async function useReward(tx, record, id, billId, sessionId, now) {
-  const used = await tx.update(rewards).set({ status: "used", usedAt: new Date(now), usedSessionId: sessionId, usedBillId: billId, updatedAt: new Date(now) }).where(and9(eq9(rewards.id, id), eq9(rewards.status, "available"))).returning({ id: rewards.id });
-  if (!used.length) throw new DomainError("reward_unavailable", "This reward was already used");
-  await record({ type: "reward.used", entity: "reward", entityId: id, payload: { billId, sessionId } });
-}
-async function earnReward(tx, record, branch, s, playedMs, day, now) {
-  const policy = branch.settings.rewards;
-  if (!policy.enabled || !s.customerId || !earnsReward(playedMs, policy.afterMinutes)) return null;
-  const id = newId();
-  const playedMinutes = Math.floor(playedMs / 6e4);
-  const added = await tx.insert(rewards).values({ id, branchId: branch.id, customerId: s.customerId, earnedSessionId: s.id, earnedDay: day, minutes: policy.freeMinutes, playedMinutes }).onConflictDoNothing({ target: rewards.earnedSessionId }).returning({ id: rewards.id });
-  if (!added.length) return null;
-  const [c] = await tx.select({ name: customers.name, phone: customers.phone }).from(customers).where(eq9(customers.id, s.customerId));
-  await record({ type: "reward.earned", entity: "reward", entityId: id, payload: { customerId: s.customerId, sessionId: s.id, playedMinutes, minutes: policy.freeMinutes } });
-  return { id, minutes: policy.freeMinutes, playedMinutes, name: c?.name ?? "", phone: c?.phone ?? "" };
-}
-var rewardsQuery = z7.object({
-  status: z7.enum(["available", "used", "void", "all"]).default("all"),
-  limit: z7.coerce.number().int().min(1).max(500).default(200)
-});
-async function listRewards(q, branchId, raw) {
-  const input = rewardsQuery.parse(raw);
-  const rows = await q.select({
-    id: rewards.id,
-    customerId: rewards.customerId,
-    name: customers.name,
-    phone: customers.phone,
-    minutes: rewards.minutes,
-    playedMinutes: rewards.playedMinutes,
-    status: rewards.status,
-    earnedDay: rewards.earnedDay,
-    earnedAt: rewards.createdAt,
-    usedAt: rewards.usedAt,
-    notifiedAt: rewards.notifiedAt,
-    voidReason: rewards.voidReason
-  }).from(rewards).innerJoin(customers, eq9(customers.id, rewards.customerId)).where(and9(eq9(rewards.branchId, branchId), input.status === "all" ? void 0 : eq9(rewards.status, input.status))).orderBy(sql3`case when ${rewards.status} = 'available' then 0 else 1 end`, desc2(rewards.createdAt)).limit(input.limit);
-  return rows.map((r) => ({ ...r, earnedAt: r.earnedAt.getTime(), usedAt: r.usedAt?.getTime() ?? null, notifiedAt: r.notifiedAt?.getTime() ?? null }));
-}
-async function lookupCustomer(q, branchId, rawPhone) {
-  const branch = await getBranch(q, branchId);
-  const phone = normalizePhone(typeof rawPhone === "string" ? rawPhone : "", branch.settings.rewards.countryCode);
-  if (!phone) return null;
-  const [c] = await q.select({ id: customers.id, name: customers.name }).from(customers).where(and9(eq9(customers.orgId, branch.orgId), eq9(customers.phone, phone)));
-  if (!c) return { phone, name: null, available: 0 };
-  const open = await q.select({ id: rewards.id }).from(rewards).where(and9(eq9(rewards.branchId, branchId), eq9(rewards.customerId, c.id), eq9(rewards.status, "available")));
-  return { phone, name: c.name, available: open.length };
-}
-async function markRewardNotified(ctx2, actor, id) {
-  return mutate(ctx2, actor, async (tx, record) => {
-    const now = ctx2.clock.now();
-    const [r] = await tx.update(rewards).set({ notifiedAt: new Date(now), updatedAt: new Date(now) }).where(and9(eq9(rewards.id, id), eq9(rewards.branchId, actor.branchId))).returning({ id: rewards.id });
-    if (!r) throw notFound("reward");
-    await record({ type: "reward.notified", entity: "reward", entityId: id });
-    return { id };
-  });
-}
-var voidRewardInput = z7.object({ reason: z7.string().trim().min(3).max(200) });
-async function voidReward(ctx2, actor, id, raw) {
-  const input = voidRewardInput.parse(raw);
-  return mutate(ctx2, actor, async (tx, record) => {
-    const now = ctx2.clock.now();
-    const [r] = await tx.update(rewards).set({ status: "void", voidReason: input.reason, updatedAt: new Date(now) }).where(and9(eq9(rewards.id, id), eq9(rewards.branchId, actor.branchId), eq9(rewards.status, "available"))).returning({ id: rewards.id });
-    if (!r) throw new DomainError("reward_unavailable", "Only a reward that is still unused can be voided");
-    await record({ type: "reward.voided", entity: "reward", entityId: id, reason: input.reason });
-    return { id };
-  });
-}
-
 // src/services/sessions.ts
-import { and as and10, eq as eq10, isNull as isNull2 } from "drizzle-orm";
-import { z as z8 } from "zod";
-var startSessionInput = z8.object({
-  stationId: z8.uuid(),
-  mode: z8.string().min(1).max(40),
-  kind: z8.enum(["open", "fixed"]),
-  plannedMinutes: z8.number().int().min(1).max(24 * 60).nullish(),
-  packageId: z8.uuid().nullish(),
-  label: z8.string().trim().max(80).nullish(),
+import { and as and11, eq as eq11, isNull as isNull3 } from "drizzle-orm";
+import { z as z9 } from "zod";
+var startSessionInput = z9.object({
+  stationId: z9.uuid(),
+  mode: z9.string().min(1).max(40),
+  kind: z9.enum(["open", "fixed"]),
+  plannedMinutes: z9.number().int().min(1).max(24 * 60).nullish(),
+  packageId: z9.uuid().nullish(),
+  label: z9.string().trim().max(80).nullish(),
   /** The customer's phone number: it earns them a free hour after a long session (see rewards). */
-  customerPhone: z8.string().trim().max(30).nullish(),
-  reservationId: z8.uuid().nullish(),
+  customerPhone: z9.string().trim().max(30).nullish(),
+  reservationId: z9.uuid().nullish(),
   /** Start even though another customer's reservation is holding the station. */
-  overrideReservation: z8.boolean().optional(),
+  overrideReservation: z9.boolean().optional(),
   /** Paid up front (any session kind): how much and how (cash / visa). */
-  prepaid: z8.object({ amount: z8.number().int().min(1), method: z8.enum(["cash", "card"]) }).nullish(),
+  prepaid: z9.object({ amount: z9.number().int().min(1), method: z9.enum(["cash", "card"]) }).nullish(),
   /** Numbered controllers handed to the customer. */
-  controllerIds: z8.array(z8.uuid()).max(8).default([]),
+  controllerIds: z9.array(z9.uuid()).max(8).default([]),
   /** Drinks / food ordered together with the device. */
-  items: z8.array(z8.object({ productId: z8.uuid(), qty: z8.number().int().min(1).max(99) })).max(50).default([]),
+  items: z9.array(z9.object({ productId: z9.uuid(), qty: z9.number().int().min(1).max(99) })).max(50).default([]),
   /** If the cashier started the session late, how many minutes they have already played. */
-  startedMinutesAgo: z8.number().int().min(0).max(24 * 60).nullish(),
+  startedMinutesAgo: z9.number().int().min(0).max(24 * 60).nullish(),
   /** Or an explicit start timestamp (ms). */
-  startedAt: z8.number().int().nullish()
+  startedAt: z9.number().int().nullish()
 });
-var sessionPaymentInput = z8.object({
-  amount: z8.number().int().min(1),
-  method: z8.enum(["cash", "card"])
+var sessionPaymentInput = z9.object({
+  amount: z9.number().int().min(1),
+  method: z9.enum(["cash", "card"])
 });
-var sessionActionInput = z8.discriminatedUnion("type", [
-  z8.object({ type: z8.literal("pause") }),
-  z8.object({ type: z8.literal("resume") }),
-  z8.object({ type: z8.literal("end") }),
-  z8.object({ type: z8.literal("mode"), mode: z8.string().min(1).max(40) }),
-  z8.object({ type: z8.literal("transfer"), stationId: z8.uuid() })
+var sessionActionInput = z9.discriminatedUnion("type", [
+  z9.object({ type: z9.literal("pause") }),
+  z9.object({ type: z9.literal("resume") }),
+  z9.object({ type: z9.literal("end") }),
+  z9.object({ type: z9.literal("mode"), mode: z9.string().min(1).max(40) }),
+  z9.object({ type: z9.literal("transfer"), stationId: z9.uuid() })
 ]);
-var setPlanInput = z8.object({
+var setPlanInput = z9.object({
   /** null → switch to open time. */
-  plannedMinutes: z8.number().int().min(1).max(24 * 60).nullable()
+  plannedMinutes: z9.number().int().min(1).max(24 * 60).nullable()
 });
-var voidSessionInput = z8.object({
-  reason: z8.string().trim().min(3).max(200),
-  approvalPin: z8.string().nullish()
+var voidSessionInput = z9.object({
+  reason: z9.string().trim().min(3).max(200),
+  approvalPin: z9.string().nullish()
 });
 async function startSession(ctx2, actor, raw) {
   const input = startSessionInput.parse(raw);
@@ -2504,7 +2565,7 @@ async function startSession(ctx2, actor, raw) {
     let kind = input.kind;
     let plannedMinutes = input.kind === "fixed" ? input.plannedMinutes ?? null : null;
     if (input.packageId) {
-      const [pkg] = await tx.select().from(packages).where(and10(eq10(packages.id, input.packageId), eq10(packages.branchId, branch.id)));
+      const [pkg] = await tx.select().from(packages).where(and11(eq11(packages.id, input.packageId), eq11(packages.branchId, branch.id)));
       if (!pkg || !pkg.active) throw notFound("package");
       kind = "fixed";
       plannedMinutes = pkg.minutes;
@@ -2512,7 +2573,7 @@ async function startSession(ctx2, actor, raw) {
     if (kind === "fixed" && !plannedMinutes) throw new DomainError("planned_minutes_required", "Fixed sessions need a duration");
     let reservation;
     if (input.reservationId) {
-      [reservation] = await tx.select().from(reservations).where(and10(eq10(reservations.id, input.reservationId), eq10(reservations.branchId, branch.id)));
+      [reservation] = await tx.select().from(reservations).where(and11(eq11(reservations.id, input.reservationId), eq11(reservations.branchId, branch.id)));
       if (!reservation) throw notFound("reservation");
       if (reservation.status !== "confirmed") throw new DomainError("reservation_not_confirmed", "Reservation is not active");
     }
@@ -2548,7 +2609,7 @@ async function startSession(ctx2, actor, raw) {
     await handOverControllers(tx, record, branch.id, station2.id, input.controllerIds, now, id);
     const order = input.items.length ? await insertOrder(tx, record, branch, actor, { sessionId: id, items: input.items }, now) : null;
     if (reservation) {
-      await tx.update(reservations).set({ status: "checked_in", sessionId: id, updatedAt: new Date(now) }).where(eq10(reservations.id, reservation.id));
+      await tx.update(reservations).set({ status: "checked_in", sessionId: id, updatedAt: new Date(now) }).where(eq11(reservations.id, reservation.id));
       await record({ type: "reservation.checked_in", entity: "reservation", entityId: reservation.id, payload: { sessionId: id } });
     }
     if (input.prepaid) {
@@ -2600,7 +2661,7 @@ async function sessionAction(ctx2, actor, id, raw) {
     if (action.type === "mode") {
       assertUsable(await getStation(tx, actor.branchId, cur.stationId), action.mode);
     }
-    await tx.update(segments).set({ endedAt: new Date(now) }).where(eq10(segments.id, cur.id));
+    await tx.update(segments).set({ endedAt: new Date(now) }).where(eq11(segments.id, cur.id));
     if (plan.open) {
       await tx.insert(segments).values({
         id: newId(),
@@ -2615,7 +2676,7 @@ async function sessionAction(ctx2, actor, id, raw) {
       updatedAt: new Date(now),
       ...action.type === "transfer" ? { stationId: action.stationId } : {},
       ...action.type === "end" ? { status: "ended", endedAt: new Date(now) } : {}
-    }).where(eq10(sessions.id, id));
+    }).where(eq11(sessions.id, id));
     if (action.type === "transfer") await moveStationControllers(tx, cur.stationId, action.stationId, now);
     if (action.type === "end") await returnStationControllers(tx, record, await getBranch(tx, actor.branchId), cur.stationId, now, id);
     await record({
@@ -2637,7 +2698,7 @@ async function setPlan(ctx2, actor, id, raw) {
       kind: input.plannedMinutes === null ? "open" : "fixed",
       plannedMinutes: input.plannedMinutes,
       updatedAt: new Date(ctx2.clock.now())
-    }).where(eq10(sessions.id, id));
+    }).where(eq11(sessions.id, id));
     await record({
       type: "session.plan_changed",
       entity: "session",
@@ -2665,7 +2726,7 @@ async function reopenSession(ctx2, actor, id) {
       paused: false,
       startedAt: new Date(now)
     });
-    await tx.update(sessions).set({ status: "running", endedAt: null, updatedAt: new Date(now) }).where(eq10(sessions.id, id));
+    await tx.update(sessions).set({ status: "running", endedAt: null, updatedAt: new Date(now) }).where(eq11(sessions.id, id));
     await record({ type: "session.reopened", entity: "session", entityId: id });
     return { id };
   });
@@ -2682,9 +2743,9 @@ async function voidSession(ctx2, actor, id, raw) {
       throw new DomainError("session_has_charges", "Session has orders or payments; check it out instead");
     }
     if (s.status === "running") {
-      await tx.update(segments).set({ endedAt: new Date(now) }).where(and10(eq10(segments.sessionId, id), isNull2(segments.endedAt)));
+      await tx.update(segments).set({ endedAt: new Date(now) }).where(and11(eq11(segments.sessionId, id), isNull3(segments.endedAt)));
     }
-    await tx.update(sessions).set({ status: "void", endedAt: s.endedAt ?? new Date(now), updatedAt: new Date(now) }).where(eq10(sessions.id, id));
+    await tx.update(sessions).set({ status: "void", endedAt: s.endedAt ?? new Date(now), updatedAt: new Date(now) }).where(eq11(sessions.id, id));
     const branch = await getBranch(tx, actor.branchId);
     await reverseCarries(tx, branch.id, id, await currentDay(tx, branch, now));
     if (s.status === "running") await returnStationControllers(tx, record, branch, s.stationId, now, id);
@@ -2726,7 +2787,7 @@ async function sessionItems(q, sessionId) {
     voided: orderItems.voided,
     voidReason: orderItems.voidReason,
     createdAt: orderItems.createdAt
-  }).from(orderItems).innerJoin(orders, eq10(orders.id, orderItems.orderId)).where(and10(eq10(orders.sessionId, sessionId), eq10(orders.status, "open"))).orderBy(orderItems.createdAt);
+  }).from(orderItems).innerJoin(orders, eq11(orders.id, orderItems.orderId)).where(and11(eq11(orders.sessionId, sessionId), eq11(orders.status, "open"))).orderBy(orderItems.createdAt);
 }
 async function sessionBill(q, branch, s, now) {
   const bctx = await loadBillingContext(q, branch);
@@ -2745,9 +2806,9 @@ async function sessionBill(q, branch, s, now) {
   });
   return { session: s, timeline, time, items, paid, paidByMethod, totals };
 }
-var sessionCustomerInput = z8.object({
-  phone: z8.string().trim().min(1).max(30),
-  name: z8.string().trim().max(80).nullish()
+var sessionCustomerInput = z9.object({
+  phone: z9.string().trim().min(1).max(30),
+  name: z9.string().trim().max(80).nullish()
 });
 async function setSessionCustomer(ctx2, actor, id, raw) {
   const input = sessionCustomerInput.parse(raw);
@@ -2757,15 +2818,15 @@ async function setSessionCustomer(ctx2, actor, id, raw) {
     const branch = await getBranch(tx, actor.branchId);
     const c = await customerForPhone(tx, branch, { phone: input.phone, name: input.name || s.label, strict: true });
     if (!c) throw new DomainError("invalid_phone", "This phone number is not valid");
-    await tx.update(sessions).set({ customerId: c.id, label: s.label || input.name || null, updatedAt: new Date(ctx2.clock.now()) }).where(eq10(sessions.id, id));
+    await tx.update(sessions).set({ customerId: c.id, label: s.label || input.name || null, updatedAt: new Date(ctx2.clock.now()) }).where(eq11(sessions.id, id));
     await record({ type: "session.customer_set", entity: "session", entityId: id, payload: { customerId: c.id } });
     return c;
   });
 }
-var adjustTimeInput = z8.object({
-  startedMinutesAgo: z8.number().int().min(0).max(24 * 60).nullish(),
-  startedAt: z8.number().int().nullish(),
-  playedMinutes: z8.number().int().min(0).max(24 * 60).nullish()
+var adjustTimeInput = z9.object({
+  startedMinutesAgo: z9.number().int().min(0).max(24 * 60).nullish(),
+  startedAt: z9.number().int().nullish(),
+  playedMinutes: z9.number().int().min(0).max(24 * 60).nullish()
 });
 async function adjustSessionTime(ctx2, actor, id, raw) {
   const input = adjustTimeInput.parse(raw);
@@ -2785,8 +2846,8 @@ async function adjustSessionTime(ctx2, actor, id, raw) {
     } else if (input.startedAt != null) {
       newStart = input.startedAt;
     }
-    await tx.update(sessions).set({ startedAt: new Date(newStart), updatedAt: new Date(now) }).where(eq10(sessions.id, id));
-    await tx.update(segments).set({ startedAt: new Date(newStart) }).where(eq10(segments.id, firstSeg.id));
+    await tx.update(sessions).set({ startedAt: new Date(newStart), updatedAt: new Date(now) }).where(eq11(sessions.id, id));
+    await tx.update(segments).set({ startedAt: new Date(newStart) }).where(eq11(segments.id, firstSeg.id));
     await record({
       type: "session.time_adjusted",
       entity: "session",
@@ -2798,25 +2859,25 @@ async function adjustSessionTime(ctx2, actor, id, raw) {
 }
 
 // src/services/checkout.ts
-var paymentInput = z9.object({
-  method: z9.enum(["cash", "card"]),
+var paymentInput = z10.object({
+  method: z10.enum(["cash", "card"]),
   /** Minor units. Negative = refund to the customer. */
-  amount: z9.number().int()
+  amount: z10.number().int()
 });
 var baseCheckout = {
-  discount: z9.object({ kind: z9.enum(["amount", "percent"]), value: z9.number().min(0) }).nullish(),
-  discountReason: z9.string().trim().max(200).nullish(),
-  payments: z9.array(paymentInput).max(4),
-  approvalPin: z9.string().nullish(),
+  discount: z10.object({ kind: z10.enum(["amount", "percent"]), value: z10.number().min(0) }).nullish(),
+  discountReason: z10.string().trim().max(200).nullish(),
+  payments: z10.array(paymentInput).max(4),
+  approvalPin: z10.string().nullish(),
   /** The total the cashier saw. If the server computes something else, the checkout is refused so nobody is surprised. */
-  expectedTotal: z9.number().int().optional()
+  expectedTotal: z10.number().int().optional()
 };
-var checkoutSessionInput = z9.object({
+var checkoutSessionInput = z10.object({
   ...baseCheckout,
   /** A device checked out without a number: register it now so a long session still earns its free hour. */
-  customerPhone: z9.string().trim().max(30).nullish(),
+  customerPhone: z10.string().trim().max(30).nullish(),
   /** Take this customer's free hour off the bill (instead of a hand-made discount). */
-  rewardId: z9.uuid().nullish()
+  rewardId: z10.uuid().nullish()
 });
 function validatePayments(due, list) {
   const sum = list.reduce((s, p) => s + p.amount, 0);
@@ -2856,7 +2917,7 @@ async function finalize(tx, record, ctx2, actor, branch, args) {
   validatePayments(totals.due, args.payments);
   const shift = args.payments.length > 0 ? await requireOpenShift(tx, branch.id) : await openShift(tx, branch.id);
   const day = await currentDay(tx, branch, now);
-  const [seq] = await tx.update(branches).set({ billSeq: sql4`${branches.billSeq} + 1` }).where(eq11(branches.id, branch.id)).returning({ number: branches.billSeq });
+  const [seq] = await tx.update(branches).set({ billSeq: sql4`${branches.billSeq} + 1` }).where(eq12(branches.id, branch.id)).returning({ number: branches.billSeq });
   const billId = newId();
   await tx.insert(bills).values({
     id: billId,
@@ -2902,15 +2963,15 @@ async function finalize(tx, record, ctx2, actor, branch, args) {
   if (rows.length) await tx.insert(payments).values(rows);
   const lateCash = lateParts.filter((p) => p.method === "cash").reduce((a, p) => a + p.amount, 0);
   if (args.late && lateCash > 0) {
-    await tx.update(shifts).set({ expectedCash: sql4`coalesce(${shifts.expectedCash}, 0) + ${lateCash}` }).where(eq11(shifts.id, args.late.shiftId));
+    await tx.update(shifts).set({ expectedCash: sql4`coalesce(${shifts.expectedCash}, 0) + ${lateCash}` }).where(eq12(shifts.id, args.late.shiftId));
   }
   if (args.sessionId) {
-    const conds = [eq11(payments.sessionId, args.sessionId)];
-    if (args.reservationId) conds.push(and11(eq11(payments.reservationId, args.reservationId), eq11(payments.kind, "deposit")));
-    await tx.update(payments).set({ billId }).where(and11(isNull3(payments.billId), or2(...conds)));
+    const conds = [eq12(payments.sessionId, args.sessionId)];
+    if (args.reservationId) conds.push(and12(eq12(payments.reservationId, args.reservationId), eq12(payments.kind, "deposit")));
+    await tx.update(payments).set({ billId }).where(and12(isNull4(payments.billId), or2(...conds)));
   }
   if (args.orderIds.length) {
-    await tx.update(orders).set({ status: "billed", billId, updatedAt: new Date(now) }).where(and11(inArray8(orders.id, args.orderIds), eq11(orders.status, "open")));
+    await tx.update(orders).set({ status: "billed", billId, updatedAt: new Date(now) }).where(and12(inArray8(orders.id, args.orderIds), eq12(orders.status, "open")));
   }
   await record({
     type: "bill.paid",
@@ -2932,27 +2993,28 @@ async function lateShareFor(tx, s, today) {
   const carried = (await carriedSoFar(tx, [s.id])).get(s.id);
   const earned = carried ? carried.time + carried.items : 0;
   if (earned <= 0) return null;
-  const [last] = await tx.select({ day: dayCarries.businessDay }).from(dayCarries).where(eq11(dayCarries.sessionId, s.id)).orderBy(desc3(dayCarries.businessDay)).limit(1);
+  const [last] = await tx.select({ day: dayCarries.businessDay }).from(dayCarries).where(eq12(dayCarries.sessionId, s.id)).orderBy(desc3(dayCarries.businessDay)).limit(1);
   if (!last) return null;
-  const conds = [eq11(payments.sessionId, s.id)];
-  if (s.reservationId) conds.push(and11(eq11(payments.reservationId, s.reservationId), eq11(payments.kind, "deposit")));
-  const earlier = await tx.select({ amount: payments.amount }).from(payments).where(and11(or2(...conds), lt4(payments.businessDay, today)));
+  const conds = [eq12(payments.sessionId, s.id)];
+  if (s.reservationId) conds.push(and12(eq12(payments.reservationId, s.reservationId), eq12(payments.kind, "deposit")));
+  const earlier = await tx.select({ amount: payments.amount }).from(payments).where(and12(or2(...conds), lt4(payments.businessDay, today)));
   const owed = earned - earlier.reduce((a, p) => a + p.amount, 0);
   if (owed <= 0) return null;
-  const [drawer] = await tx.select({ id: shifts.id, closedAt: shifts.closedAt, userName: users.name }).from(shifts).leftJoin(users, eq11(users.id, shifts.userId)).where(and11(eq11(shifts.branchId, s.branchId), eq11(shifts.businessDay, last.day), eq11(shifts.status, "closed"), isNull3(shifts.closedBy), isNull3(shifts.countedCash))).orderBy(desc3(shifts.closedAt)).limit(1);
+  const [drawer] = await tx.select({ id: shifts.id, closedAt: shifts.closedAt, userName: users.name }).from(shifts).leftJoin(users, eq12(users.id, shifts.userId)).where(and12(eq12(shifts.branchId, s.branchId), eq12(shifts.businessDay, last.day), eq12(shifts.status, "closed"), isNull4(shifts.closedBy), isNull4(shifts.countedCash))).orderBy(desc3(shifts.closedAt)).limit(1);
   if (!drawer) return null;
   return { amount: owed, shiftId: drawer.id, day: last.day, userName: drawer.userName ?? "", closedAt: drawer.closedAt?.getTime() ?? null };
 }
 async function checkoutSession(ctx2, actor, sessionId, raw) {
   const input = checkoutSessionInput.parse(raw);
-  return mutate(ctx2, actor, async (tx, record) => {
+  let forPoints = null;
+  const out = await mutate(ctx2, actor, async (tx, record) => {
     const now = ctx2.clock.now();
     const branch = await getBranch(tx, actor.branchId);
     let s = await getSession(tx, branch.id, sessionId);
     if (s.status !== "running" && s.status !== "ended") throw new DomainError("session_closed", "Session is already closed");
     if (s.status === "running") {
-      await tx.update(segments).set({ endedAt: new Date(now) }).where(and11(eq11(segments.sessionId, s.id), isNull3(segments.endedAt)));
-      await tx.update(sessions).set({ status: "ended", endedAt: new Date(now), updatedAt: new Date(now) }).where(eq11(sessions.id, s.id));
+      await tx.update(segments).set({ endedAt: new Date(now) }).where(and12(eq12(segments.sessionId, s.id), isNull4(segments.endedAt)));
+      await tx.update(sessions).set({ status: "ended", endedAt: new Date(now), updatedAt: new Date(now) }).where(eq12(sessions.id, s.id));
       s = { ...s, status: "ended", endedAt: new Date(now) };
       await record({ type: "session.ended", entity: "session", entityId: s.id, payload: { viaCheckout: true } });
       await returnStationControllers(tx, record, branch, s.stationId, now, s.id);
@@ -2960,7 +3022,7 @@ async function checkoutSession(ctx2, actor, sessionId, raw) {
     if (!s.customerId && input.customerPhone) {
       const c = await customerForPhone(tx, branch, { phone: input.customerPhone, name: s.label, strict: true });
       if (c) {
-        await tx.update(sessions).set({ customerId: c.id, updatedAt: new Date(now) }).where(eq11(sessions.id, s.id));
+        await tx.update(sessions).set({ customerId: c.id, updatedAt: new Date(now) }).where(eq12(sessions.id, s.id));
         s = { ...s, customerId: c.id };
         await record({ type: "session.customer_set", entity: "session", entityId: s.id, payload: { customerId: c.id } });
       }
@@ -2980,7 +3042,7 @@ async function checkoutSession(ctx2, actor, sessionId, raw) {
     }
     const items = await sessionItems(tx, s.id);
     const orderIds = [...new Set(items.map((i) => i.orderId))];
-    const [st] = await tx.select({ name: stations.name }).from(stations).where(eq11(stations.id, s.stationId));
+    const [st] = await tx.select({ name: stations.name }).from(stations).where(eq12(stations.id, s.stationId));
     const paid = await sessionPaidByMethod(tx, s);
     const late = await lateShareFor(tx, s, await currentDay(tx, branch, now));
     const result = await finalize(tx, record, ctx2, actor, branch, {
@@ -3005,19 +3067,25 @@ async function checkoutSession(ctx2, actor, sessionId, raw) {
         prepaidByMethod: paid.byMethod
       }
     });
-    await tx.update(sessions).set({ status: "closed", closedAt: new Date(now), billId: result.billId, updatedAt: new Date(now) }).where(eq11(sessions.id, s.id));
+    await tx.update(sessions).set({ status: "closed", closedAt: new Date(now), billId: result.billId, updatedAt: new Date(now) }).where(eq12(sessions.id, s.id));
     if (s.reservationId) {
-      await tx.update(reservations).set({ status: "completed", updatedAt: new Date(now) }).where(eq11(reservations.id, s.reservationId));
+      await tx.update(reservations).set({ status: "completed", updatedAt: new Date(now) }).where(eq12(reservations.id, s.reservationId));
     }
     if (redeemed) await useReward(tx, record, redeemed.id, result.billId, s.id, now);
     const earned = await earnReward(tx, record, branch, s, time.playedMs, await currentDay(tx, branch, now), now);
+    if (s.customerId) {
+      const [c] = await tx.select({ name: customers.name, phone: customers.phone }).from(customers).where(eq12(customers.id, s.customerId));
+      if (c?.phone) forPoints = { phone: c.phone, name: c.name, playedMs: time.playedMs, sessionId: s.id, stationName: st?.name ?? null };
+    }
     return { ...result, reward: earned, redeemed: redeemed ? { id: redeemed.id, minutes: redeemed.minutes, value: redeemed.value } : null };
   });
+  if (forPoints) pushPoints(ctx2, forPoints);
+  return out;
 }
-var counterSaleInput = z9.object({
+var counterSaleInput = z10.object({
   items: orderItemsInput,
   /** Optional name on the receipt ("Ahmad", "table 2"). */
-  label: z9.string().trim().max(80).nullish(),
+  label: z10.string().trim().max(80).nullish(),
   ...baseCheckout
 });
 async function counterSale(ctx2, actor, raw) {
@@ -3027,7 +3095,7 @@ async function counterSale(ctx2, actor, raw) {
     const branch = await getBranch(tx, actor.branchId);
     if (input.payments.length > 0) await requireOpenShift(tx, branch.id);
     const order = await insertOrder(tx, record, branch, actor, { sessionId: null, label: input.label ?? null, items: input.items }, now);
-    const items = await tx.select({ id: orderItems.id, orderId: orderItems.orderId, name: orderItems.name, unitPrice: orderItems.unitPrice, qty: orderItems.qty, voided: orderItems.voided }).from(orderItems).where(eq11(orderItems.orderId, order.id));
+    const items = await tx.select({ id: orderItems.id, orderId: orderItems.orderId, name: orderItems.name, unitPrice: orderItems.unitPrice, qty: orderItems.qty, voided: orderItems.voided }).from(orderItems).where(eq12(orderItems.orderId, order.id));
     const result = await finalize(tx, record, ctx2, actor, branch, {
       sessionId: null,
       reservationId: null,
@@ -3046,25 +3114,25 @@ async function counterSale(ctx2, actor, raw) {
   });
 }
 async function getBill(q, branchId, id) {
-  const [b] = await q.select().from(bills).where(and11(eq11(bills.id, id), eq11(bills.branchId, branchId)));
+  const [b] = await q.select().from(bills).where(and12(eq12(bills.id, id), eq12(bills.branchId, branchId)));
   if (!b) throw notFound("bill");
   return b;
 }
-var voidBillInput = z9.object({
-  reason: z9.string().trim().min(3).max(200),
-  approvalPin: z9.string().nullish()
+var voidBillInput = z10.object({
+  reason: z10.string().trim().min(3).max(200),
+  approvalPin: z10.string().nullish()
 });
 async function voidBill(ctx2, actor, id, raw) {
   const input = voidBillInput.parse(raw);
   return mutate(ctx2, actor, async (tx, record) => {
     const now = ctx2.clock.now();
     const branch = await getBranch(tx, actor.branchId);
-    const [bill] = await tx.select().from(bills).where(and11(eq11(bills.id, id), eq11(bills.branchId, branch.id)));
+    const [bill] = await tx.select().from(bills).where(and12(eq12(bills.id, id), eq12(bills.branchId, branch.id)));
     if (!bill) throw notFound("bill");
     if (bill.status === "void") throw new DomainError("bill_void", "This bill was already deleted");
     const approvedBy = await resolveApproval(tx, actor, true, input.approvalPin, "delete bill");
-    const rows = await tx.select().from(payments).where(eq11(payments.billId, id));
-    await tx.update(bills).set({ status: "void" }).where(eq11(bills.id, id));
+    const rows = await tx.select().from(payments).where(eq12(payments.billId, id));
+    await tx.update(bills).set({ status: "void" }).where(eq12(bills.id, id));
     if (bill.sessionId) await reverseCarries(tx, branch.id, bill.sessionId, await currentDay(tx, branch, now));
     const back = rows.filter((p) => p.amount !== 0);
     if (back.length) {
@@ -3088,12 +3156,12 @@ async function voidBill(ctx2, actor, id, raw) {
     const byShift = /* @__PURE__ */ new Map();
     for (const p of back) if (p.shiftId && p.method === "cash") byShift.set(p.shiftId, (byShift.get(p.shiftId) ?? 0) + p.amount);
     for (const [shiftId, cash] of byShift) {
-      await tx.update(shifts).set({ expectedCash: sql4`${shifts.expectedCash} - ${cash}` }).where(and11(eq11(shifts.id, shiftId), eq11(shifts.status, "closed"), sql4`${shifts.expectedCash} is not null`));
+      await tx.update(shifts).set({ expectedCash: sql4`${shifts.expectedCash} - ${cash}` }).where(and12(eq12(shifts.id, shiftId), eq12(shifts.status, "closed"), sql4`${shifts.expectedCash} is not null`));
     }
-    const [dayRow] = await tx.select().from(businessDays).where(and11(eq11(businessDays.branchId, branch.id), eq11(businessDays.day, bill.businessDay)));
+    const [dayRow] = await tx.select().from(businessDays).where(and12(eq12(businessDays.branchId, branch.id), eq12(businessDays.day, bill.businessDay)));
     if (dayRow?.status === "closed" && dayRow.report) {
       const report = await buildDayReport(tx, branch, bill.businessDay, now);
-      await tx.update(businessDays).set({ report }).where(eq11(businessDays.id, dayRow.id));
+      await tx.update(businessDays).set({ report }).where(eq12(businessDays.id, dayRow.id));
     }
     await record({
       type: "bill.voided",
@@ -3108,18 +3176,18 @@ async function voidBill(ctx2, actor, id, raw) {
 }
 
 // src/services/floor.ts
-import { and as and13, eq as eq13, gte as gte3, inArray as inArray10, lt as lt5 } from "drizzle-orm";
+import { and as and14, eq as eq14, gte as gte3, inArray as inArray10, lt as lt5 } from "drizzle-orm";
 
 // src/services/settings.ts
-import { and as and12, asc as asc5, eq as eq12, inArray as inArray9, isNotNull, isNull as isNull4, or as or3, sql as sql5 } from "drizzle-orm";
-import { z as z10 } from "zod";
-var branchInput = z10.object({
-  name: z10.string().trim().min(1).max(80).optional(),
-  timezone: z10.string().min(3).max(60).optional(),
-  currency: z10.string().length(3).optional(),
-  currencyDecimals: z10.number().int().min(0).max(3).optional(),
-  locale: z10.string().min(2).max(10).optional(),
-  settings: z10.unknown().optional()
+import { and as and13, asc as asc6, eq as eq13, inArray as inArray9, isNotNull, isNull as isNull5, or as or3, sql as sql5 } from "drizzle-orm";
+import { z as z11 } from "zod";
+var branchInput = z11.object({
+  name: z11.string().trim().min(1).max(80).optional(),
+  timezone: z11.string().min(3).max(60).optional(),
+  currency: z11.string().length(3).optional(),
+  currencyDecimals: z11.number().int().min(0).max(3).optional(),
+  locale: z11.string().min(2).max(10).optional(),
+  settings: z11.unknown().optional()
 });
 async function updateBranch(ctx2, actor, raw) {
   const input = branchInput.parse(raw);
@@ -3131,10 +3199,10 @@ async function updateBranch(ctx2, actor, raw) {
     }
   }
   return mutate(ctx2, actor, async (tx, record) => {
-    const [cur] = await tx.select().from(branches).where(eq12(branches.id, actor.branchId));
+    const [cur] = await tx.select().from(branches).where(eq13(branches.id, actor.branchId));
     if (!cur) throw notFound("branch");
     if (input.currencyDecimals !== void 0 && input.currencyDecimals !== cur.currencyDecimals) {
-      const [paid] = await tx.select({ id: payments.id }).from(payments).where(eq12(payments.branchId, cur.id)).limit(1);
+      const [paid] = await tx.select({ id: payments.id }).from(payments).where(eq13(payments.branchId, cur.id)).limit(1);
       if (paid) throw new DomainError("decimals_locked", "Currency decimals cannot change after payments exist");
     }
     const settings = input.settings !== void 0 ? branchSettingsSchema.parse(deepMerge(parseBranchSettings(cur.settings), input.settings)) : void 0;
@@ -3146,7 +3214,7 @@ async function updateBranch(ctx2, actor, raw) {
       ...input.locale ? { locale: input.locale } : {},
       ...settings ? { settings } : {},
       updatedAt: new Date(ctx2.clock.now())
-    }).where(eq12(branches.id, actor.branchId));
+    }).where(eq13(branches.id, actor.branchId));
     await record({ type: "settings.updated", entity: "branch", entityId: actor.branchId, payload: { ...input } });
     return { id: actor.branchId };
   });
@@ -3159,39 +3227,39 @@ function deepMerge(base, patch) {
   }
   return out;
 }
-var stationInput = z10.object({
-  name: z10.string().trim().min(1).max(40),
-  type: z10.string().trim().min(1).max(20),
-  tier: z10.string().trim().min(1).max(20),
-  zone: z10.string().trim().max(40).default(""),
-  modes: z10.array(z10.string().trim().min(1).max(40)).min(1).max(6),
-  sort: z10.number().int().default(0),
-  maintenance: z10.boolean().default(false),
-  maintenanceNote: z10.string().trim().max(200).nullish(),
-  active: z10.boolean().default(true)
+var stationInput = z11.object({
+  name: z11.string().trim().min(1).max(40),
+  type: z11.string().trim().min(1).max(20),
+  tier: z11.string().trim().min(1).max(20),
+  zone: z11.string().trim().max(40).default(""),
+  modes: z11.array(z11.string().trim().min(1).max(40)).min(1).max(6),
+  sort: z11.number().int().default(0),
+  maintenance: z11.boolean().default(false),
+  maintenanceNote: z11.string().trim().max(200).nullish(),
+  active: z11.boolean().default(true)
 });
 async function listStations(q, branchId) {
-  return q.select().from(stations).where(and12(eq12(stations.branchId, branchId), isNull4(stations.archivedAt))).orderBy(asc5(stations.sort), asc5(stations.name));
+  return q.select().from(stations).where(and13(eq13(stations.branchId, branchId), isNull5(stations.archivedAt))).orderBy(asc6(stations.sort), asc6(stations.name));
 }
 async function listArchivedStations(q, branchId) {
-  return q.select({ id: stations.id, name: stations.name }).from(stations).where(and12(eq12(stations.branchId, branchId), isNotNull(stations.archivedAt)));
+  return q.select({ id: stations.id, name: stations.name }).from(stations).where(and13(eq13(stations.branchId, branchId), isNotNull(stations.archivedAt)));
 }
 async function saveStation(ctx2, actor, id, raw) {
   const input = id ? stationInput.partial().parse(raw) : stationInput.parse(raw);
   return mutate(ctx2, actor, async (tx, record) => {
     const now = new Date(ctx2.clock.now());
     if (input.name) {
-      const same = await tx.select({ id: stations.id }).from(stations).where(and12(eq12(stations.branchId, actor.branchId), isNull4(stations.archivedAt), sql5`lower(${stations.name}) = lower(${input.name})`));
+      const same = await tx.select({ id: stations.id }).from(stations).where(and13(eq13(stations.branchId, actor.branchId), isNull5(stations.archivedAt), sql5`lower(${stations.name}) = lower(${input.name})`));
       if (same.some((s) => s.id !== id)) throw new DomainError("name_taken", "Another station already has this name");
     }
     if (id) {
-      const [cur] = await tx.select().from(stations).where(and12(eq12(stations.id, id), eq12(stations.branchId, actor.branchId), isNull4(stations.archivedAt)));
+      const [cur] = await tx.select().from(stations).where(and13(eq13(stations.id, id), eq13(stations.branchId, actor.branchId), isNull5(stations.archivedAt)));
       if (!cur) throw notFound("station");
       if (input.active === false || input.maintenance === true) {
-        const [busy] = await tx.select({ id: sessions.id }).from(sessions).where(and12(eq12(sessions.stationId, id), eq12(sessions.status, "running")));
+        const [busy] = await tx.select({ id: sessions.id }).from(sessions).where(and13(eq13(sessions.stationId, id), eq13(sessions.status, "running")));
         if (busy) throw new DomainError("station_busy", "End the running session first");
       }
-      await tx.update(stations).set({ ...input, updatedAt: now }).where(eq12(stations.id, id));
+      await tx.update(stations).set({ ...input, updatedAt: now }).where(eq13(stations.id, id));
       await record({ type: "station.updated", entity: "station", entityId: id, payload: input });
       return { id };
     }
@@ -3205,22 +3273,22 @@ async function saveStation(ctx2, actor, id, raw) {
 async function deleteStation(ctx2, actor, id) {
   return mutate(ctx2, actor, async (tx, record) => {
     const now = new Date(ctx2.clock.now());
-    const [cur] = await tx.select().from(stations).where(and12(eq12(stations.id, id), eq12(stations.branchId, actor.branchId), isNull4(stations.archivedAt)));
+    const [cur] = await tx.select().from(stations).where(and13(eq13(stations.id, id), eq13(stations.branchId, actor.branchId), isNull5(stations.archivedAt)));
     if (!cur) throw notFound("station");
-    const [busy] = await tx.select({ id: sessions.id }).from(sessions).where(and12(eq12(sessions.stationId, id), inArray9(sessions.status, ["running", "ended"]))).limit(1);
+    const [busy] = await tx.select({ id: sessions.id }).from(sessions).where(and13(eq13(sessions.stationId, id), inArray9(sessions.status, ["running", "ended"]))).limit(1);
     if (busy) throw new DomainError("station_has_session", "End and settle the session on this station first");
-    const [booked] = await tx.select({ id: reservations.id }).from(reservations).where(and12(eq12(reservations.stationId, id), eq12(reservations.status, "confirmed"), isNull4(reservations.archivedAt))).limit(1);
+    const [booked] = await tx.select({ id: reservations.id }).from(reservations).where(and13(eq13(reservations.stationId, id), eq13(reservations.status, "confirmed"), isNull5(reservations.archivedAt))).limit(1);
     if (booked) throw new DomainError("station_booked", "Cancel or move the bookings on this station first");
-    await tx.update(controllers).set({ stationId: null, updatedAt: now }).where(and12(eq12(controllers.branchId, actor.branchId), eq12(controllers.stationId, id)));
-    await tx.update(stations).set({ archivedAt: now, active: false, updatedAt: now }).where(eq12(stations.id, id));
+    await tx.update(controllers).set({ stationId: null, updatedAt: now }).where(and13(eq13(controllers.branchId, actor.branchId), eq13(controllers.stationId, id)));
+    await tx.update(stations).set({ archivedAt: now, active: false, updatedAt: now }).where(eq13(stations.id, id));
     await record({ type: "station.deleted", entity: "station", entityId: id, payload: { name: cur.name } });
     return { id };
   });
 }
-var ruleInput = z10.object({
-  name: z10.string().trim().min(1).max(80),
-  priority: z10.number().int().min(-1e3).max(1e3).default(0),
-  active: z10.boolean().default(true),
+var ruleInput = z11.object({
+  name: z11.string().trim().min(1).max(80),
+  priority: z11.number().int().min(-1e3).max(1e3).default(0),
+  active: z11.boolean().default(true),
   match: ruleMatchSchema.prefault({}),
   effect: ruleEffectSchema
 });
@@ -3230,7 +3298,7 @@ var isCurrent = (r, now) => {
   return w.endsAt == null || w.endsAt > now;
 };
 async function listRules(q, branchId) {
-  return q.select().from(pricingRules).where(eq12(pricingRules.branchId, branchId)).orderBy(asc5(pricingRules.createdAt));
+  return q.select().from(pricingRules).where(eq13(pricingRules.branchId, branchId)).orderBy(asc6(pricingRules.createdAt));
 }
 async function listCurrentRules(q, branchId, now) {
   return (await listRules(q, branchId)).filter((r) => r.source === "manual" && isCurrent(r, now));
@@ -3241,16 +3309,16 @@ async function saveRule(ctx2, actor, id, raw) {
   return mutate(ctx2, actor, async (tx, record) => {
     const now = ctx2.clock.now();
     if (id) {
-      const [cur] = await tx.select().from(pricingRules).where(and12(eq12(pricingRules.id, id), eq12(pricingRules.branchId, actor.branchId)));
+      const [cur] = await tx.select().from(pricingRules).where(and13(eq13(pricingRules.id, id), eq13(pricingRules.branchId, actor.branchId)));
       if (!cur) throw notFound("pricing rule");
       if (!isCurrent(cur, now)) throw new DomainError("rule_ended", "This price has already been replaced");
       const w = windowOf(cur);
       if (w.startsAt != null && w.startsAt > now) {
-        await tx.update(pricingRules).set({ ...input, match: { ...match, startsAt: w.startsAt, endsAt: null }, updatedAt: new Date(now) }).where(eq12(pricingRules.id, id));
+        await tx.update(pricingRules).set({ ...input, match: { ...match, startsAt: w.startsAt, endsAt: null }, updatedAt: new Date(now) }).where(eq13(pricingRules.id, id));
         await record({ type: "pricing_rule.updated", entity: "pricing_rule", entityId: id, payload: input });
         return { id };
       }
-      await tx.update(pricingRules).set({ match: { ...cur.match, endsAt: now }, updatedAt: new Date(now) }).where(eq12(pricingRules.id, id));
+      await tx.update(pricingRules).set({ match: { ...cur.match, endsAt: now }, updatedAt: new Date(now) }).where(eq13(pricingRules.id, id));
       let nextId = null;
       if (input.active) {
         nextId = newId();
@@ -3265,23 +3333,23 @@ async function saveRule(ctx2, actor, id, raw) {
     return { id: rid };
   });
 }
-var quickDiscountInput = z10.object({
-  percent: z10.number().int().min(1).max(100),
+var quickDiscountInput = z11.object({
+  percent: z11.number().int().min(1).max(100),
   /** Empty = every station. */
-  stationTypes: z10.array(z10.string().min(1).max(20)).max(10).nullish(),
-  tiers: z10.array(z10.string().min(1).max(20)).max(5).nullish(),
-  until: z10.discriminatedUnion("kind", [
-    z10.object({ kind: z10.literal("manual") }),
-    z10.object({ kind: z10.literal("day_end") }),
-    z10.object({ kind: z10.literal("minutes"), minutes: z10.number().int().min(15).max(24 * 60) })
+  stationTypes: z11.array(z11.string().min(1).max(20)).max(10).nullish(),
+  tiers: z11.array(z11.string().min(1).max(20)).max(5).nullish(),
+  until: z11.discriminatedUnion("kind", [
+    z11.object({ kind: z11.literal("manual") }),
+    z11.object({ kind: z11.literal("day_end") }),
+    z11.object({ kind: z11.literal("minutes"), minutes: z11.number().int().min(15).max(24 * 60) })
   ])
 });
 async function endQuickDiscounts(tx, branchId, now) {
-  const rows = (await tx.select().from(pricingRules).where(and12(eq12(pricingRules.branchId, branchId), eq12(pricingRules.source, "quick")))).filter(
+  const rows = (await tx.select().from(pricingRules).where(and13(eq13(pricingRules.branchId, branchId), eq13(pricingRules.source, "quick")))).filter(
     (r) => isCurrent(r, now)
   );
   for (const r of rows) {
-    await tx.update(pricingRules).set({ match: { ...r.match, endsAt: now }, updatedAt: new Date(now) }).where(eq12(pricingRules.id, r.id));
+    await tx.update(pricingRules).set({ match: { ...r.match, endsAt: now }, updatedAt: new Date(now) }).where(eq13(pricingRules.id, r.id));
   }
   return rows.length;
 }
@@ -3323,21 +3391,21 @@ async function stopQuickDiscount(ctx2, actor) {
     return { ended };
   });
 }
-var packageInput = z10.object({
-  name: z10.string().trim().min(1).max(80),
-  minutes: z10.number().int().min(15).max(24 * 60),
-  price: z10.number().int().min(0),
-  active: z10.boolean().default(true),
+var packageInput = z11.object({
+  name: z11.string().trim().min(1).max(80),
+  minutes: z11.number().int().min(15).max(24 * 60),
+  price: z11.number().int().min(0),
+  active: z11.boolean().default(true),
   match: packageMatchSchema.prefault({})
 });
 async function listPackages(q, branchId) {
-  return q.select().from(packages).where(eq12(packages.branchId, branchId)).orderBy(asc5(packages.minutes));
+  return q.select().from(packages).where(eq13(packages.branchId, branchId)).orderBy(asc6(packages.minutes));
 }
 async function savePackage(ctx2, actor, id, raw) {
   const input = packageInput.parse(raw);
   return mutate(ctx2, actor, async (tx, record) => {
     if (id) {
-      const res = await tx.update(packages).set({ ...input, updatedAt: new Date(ctx2.clock.now()) }).where(and12(eq12(packages.id, id), eq12(packages.branchId, actor.branchId))).returning({ id: packages.id });
+      const res = await tx.update(packages).set({ ...input, updatedAt: new Date(ctx2.clock.now()) }).where(and13(eq13(packages.id, id), eq13(packages.branchId, actor.branchId))).returning({ id: packages.id });
       if (!res.length) throw notFound("package");
       await record({ type: "package.updated", entity: "package", entityId: id, payload: input });
       return { id };
@@ -3348,29 +3416,29 @@ async function savePackage(ctx2, actor, id, raw) {
     return { id: pid };
   });
 }
-var productInput = z10.object({
-  name: z10.string().trim().min(1).max(60),
-  category: z10.string().trim().min(1).max(40),
-  price: z10.number().int().min(0),
-  trackStock: z10.boolean().default(false),
-  lowStockAt: z10.number().int().min(0).default(0),
-  active: z10.boolean().default(true),
-  sort: z10.number().int().default(0),
+var productInput = z11.object({
+  name: z11.string().trim().min(1).max(60),
+  category: z11.string().trim().min(1).max(40),
+  price: z11.number().int().min(0),
+  trackStock: z11.boolean().default(false),
+  lowStockAt: z11.number().int().min(0).default(0),
+  active: z11.boolean().default(true),
+  sort: z11.number().int().default(0),
   /**
    * Pieces on the shelf: the opening count of a new product, or a recount when editing. Never a
    * default (a partial update must not reset the stock); every change is a stock movement.
    */
-  stockQty: z10.number().int().min(0).max(1e6).optional()
+  stockQty: z11.number().int().min(0).max(1e6).optional()
 });
 async function listProducts(q, branchId) {
-  return q.select().from(products).where(and12(eq12(products.branchId, branchId), isNull4(products.archivedAt))).orderBy(asc5(products.category), asc5(products.sort), asc5(products.name));
+  return q.select().from(products).where(and13(eq13(products.branchId, branchId), isNull5(products.archivedAt))).orderBy(asc6(products.category), asc6(products.sort), asc6(products.name));
 }
 async function deleteProduct(ctx2, actor, id) {
   return mutate(ctx2, actor, async (tx, record) => {
     const now = new Date(ctx2.clock.now());
-    const [cur] = await tx.select().from(products).where(and12(eq12(products.id, id), eq12(products.branchId, actor.branchId), isNull4(products.archivedAt)));
+    const [cur] = await tx.select().from(products).where(and13(eq13(products.id, id), eq13(products.branchId, actor.branchId), isNull5(products.archivedAt)));
     if (!cur) throw notFound("product");
-    await tx.update(products).set({ archivedAt: now, active: false, updatedAt: now }).where(eq12(products.id, id));
+    await tx.update(products).set({ archivedAt: now, active: false, updatedAt: now }).where(eq13(products.id, id));
     await record({ type: "product.deleted", entity: "product", entityId: id, payload: { name: cur.name, stockQty: cur.stockQty } });
     return { id };
   });
@@ -3380,7 +3448,7 @@ async function saveProduct(ctx2, actor, id, raw) {
     const now = new Date(ctx2.clock.now());
     const name = raw?.name;
     if (typeof name === "string" && name.trim()) {
-      const same = await tx.select({ id: products.id }).from(products).where(and12(eq12(products.branchId, actor.branchId), isNull4(products.archivedAt), sql5`lower(${products.name}) = lower(${name.trim()})`));
+      const same = await tx.select({ id: products.id }).from(products).where(and13(eq13(products.branchId, actor.branchId), isNull5(products.archivedAt), sql5`lower(${products.name}) = lower(${name.trim()})`));
       if (same.some((p) => p.id !== id)) throw new DomainError("name_taken", "Another product already has this name");
     }
     const branch = await getBranch(tx, actor.branchId);
@@ -3396,10 +3464,10 @@ async function saveProduct(ctx2, actor, id, raw) {
     });
     if (id) {
       const { stockQty: stockQty2, ...input2 } = productInput.partial().parse(raw);
-      const [cur] = await tx.select().from(products).where(and12(eq12(products.id, id), eq12(products.branchId, actor.branchId), isNull4(products.archivedAt)));
+      const [cur] = await tx.select().from(products).where(and13(eq13(products.id, id), eq13(products.branchId, actor.branchId), isNull5(products.archivedAt)));
       if (!cur) throw notFound("product");
       const recount = stockQty2 !== void 0 && stockQty2 !== cur.stockQty;
-      await tx.update(products).set({ ...input2, ...recount ? { stockQty: stockQty2, trackStock: true } : {}, updatedAt: now }).where(eq12(products.id, id));
+      await tx.update(products).set({ ...input2, ...recount ? { stockQty: stockQty2, trackStock: true } : {}, updatedAt: now }).where(eq13(products.id, id));
       if (recount) await movement(id, stockQty2 - cur.stockQty, "adjust", null);
       await record({ type: "product.updated", entity: "product", entityId: id, payload: { ...input2, ...recount ? { stockQty: stockQty2, from: cur.stockQty } : {} } });
       return { id };
@@ -3412,15 +3480,15 @@ async function saveProduct(ctx2, actor, id, raw) {
     return { id: pid };
   });
 }
-var pin = z10.string().regex(/^\d{4,8}$/, "4\u20138 digits");
-var staffInput = z10.object({
-  name: z10.string().trim().min(1).max(60),
-  role: z10.enum(["owner", "manager", "cashier", "waiter"]),
+var pin = z11.string().regex(/^\d{4,8}$/, "4\u20138 digits");
+var staffInput = z11.object({
+  name: z11.string().trim().min(1).max(60),
+  role: z11.enum(["owner", "manager", "cashier", "waiter"]),
   pin: pin.optional(),
-  active: z10.boolean().default(true)
+  active: z11.boolean().default(true)
 });
 async function listStaff(q, actor) {
-  return q.select({ id: users.id, name: users.name, role: users.role, active: users.active, branchId: users.branchId }).from(users).where(and12(eq12(users.orgId, actor.orgId), or3(isNull4(users.branchId), eq12(users.branchId, actor.branchId)))).orderBy(asc5(users.name));
+  return q.select({ id: users.id, name: users.name, role: users.role, active: users.active, branchId: users.branchId }).from(users).where(and13(eq13(users.orgId, actor.orgId), or3(isNull5(users.branchId), eq13(users.branchId, actor.branchId)))).orderBy(asc6(users.name));
 }
 async function saveStaff(ctx2, actor, id, raw) {
   const input = id ? staffInput.partial().parse(raw) : staffInput.extend({ pin }).parse(raw);
@@ -3435,17 +3503,17 @@ async function saveStaff(ctx2, actor, id, raw) {
     const now = new Date(ctx2.clock.now());
     const pinHash = input.pin ? await hashPin(input.pin) : void 0;
     if (id) {
-      const [cur] = await tx.select().from(users).where(and12(eq12(users.id, id), eq12(users.orgId, actor.orgId)));
+      const [cur] = await tx.select().from(users).where(and13(eq13(users.id, id), eq13(users.orgId, actor.orgId)));
       if (!cur) throw notFound("staff member");
       if (actor.role !== "owner" && (cur.role === "owner" || cur.role === "manager")) throw forbidden();
       assertStrongPin(input.role ?? cur.role);
       const losesOwner = cur.role === "owner" && cur.active && (input.role && input.role !== "owner" || input.active === false);
       if (losesOwner) {
-        const owners = await tx.select({ id: users.id }).from(users).where(and12(eq12(users.orgId, actor.orgId), eq12(users.role, "owner"), eq12(users.active, true)));
+        const owners = await tx.select({ id: users.id }).from(users).where(and13(eq13(users.orgId, actor.orgId), eq13(users.role, "owner"), eq13(users.active, true)));
         if (owners.filter((o) => o.id !== id).length === 0) throw new DomainError("last_owner", "The last active owner cannot be removed or demoted");
       }
       const { pin: _pin, ...rest } = input;
-      await tx.update(users).set({ ...rest, ...pinHash ? { pinHash } : {}, updatedAt: now }).where(eq12(users.id, id));
+      await tx.update(users).set({ ...rest, ...pinHash ? { pinHash } : {}, updatedAt: now }).where(eq13(users.id, id));
       await record({ type: "staff.updated", entity: "user", entityId: id, payload: { ...rest, pinChanged: !!pinHash } });
       return { id };
     }
@@ -3477,20 +3545,20 @@ async function floorSnapshot(q, branchId, now) {
     uncountedShifts(q, branchId),
     listControllers(q, branchId)
   ]);
-  const live = await q.select().from(sessions).where(and13(eq13(sessions.branchId, branchId), inArray10(sessions.status, ["running", "ended"])));
+  const live = await q.select().from(sessions).where(and14(eq14(sessions.branchId, branchId), inArray10(sessions.status, ["running", "ended"])));
   const ids = live.map((s) => s.id);
   const segs = await loadSegments(q, ids);
   const carried = await carriedSoFar(q, ids);
-  const items = ids.length ? await q.select({ sessionId: orders.sessionId, qty: orderItems.qty, unitPrice: orderItems.unitPrice, voided: orderItems.voided }).from(orderItems).innerJoin(orders, eq13(orders.id, orderItems.orderId)).where(and13(inArray10(orders.sessionId, ids), eq13(orders.status, "open"))) : [];
+  const items = ids.length ? await q.select({ sessionId: orders.sessionId, qty: orderItems.qty, unitPrice: orderItems.unitPrice, voided: orderItems.voided }).from(orderItems).innerJoin(orders, eq14(orders.id, orderItems.orderId)).where(and14(inArray10(orders.sessionId, ids), eq14(orders.status, "open"))) : [];
   const custIds = [...new Set(live.map((s) => s.customerId).filter((x) => !!x))];
   const custRows = custIds.length ? await q.select({ id: customers.id, name: customers.name, phone: customers.phone }).from(customers).where(inArray10(customers.id, custIds)) : [];
   const custOf = new Map(custRows.map((c) => [c.id, c]));
   const resIds = live.map((s) => s.reservationId).filter((x) => !!x);
-  const paidRows = ids.length ? await q.select({ sessionId: payments.sessionId, method: payments.method, amount: payments.amount, billId: payments.billId }).from(payments).where(and13(eq13(payments.branchId, branchId), inArray10(payments.sessionId, ids))) : [];
-  const depositRows = resIds.length ? await q.select({ reservationId: payments.reservationId, method: payments.method, amount: payments.amount, billId: payments.billId }).from(payments).where(and13(inArray10(payments.reservationId, resIds), eq13(payments.kind, "deposit"))) : [];
+  const paidRows = ids.length ? await q.select({ sessionId: payments.sessionId, method: payments.method, amount: payments.amount, billId: payments.billId }).from(payments).where(and14(eq14(payments.branchId, branchId), inArray10(payments.sessionId, ids))) : [];
+  const depositRows = resIds.length ? await q.select({ reservationId: payments.reservationId, method: payments.method, amount: payments.amount, billId: payments.billId }).from(payments).where(and14(inArray10(payments.reservationId, resIds), eq14(payments.kind, "deposit"))) : [];
   const upcoming = await q.select().from(reservations).where(
-    and13(
-      eq13(reservations.branchId, branchId),
+    and14(
+      eq14(reservations.branchId, branchId),
       inArray10(reservations.status, ["confirmed"]),
       gte3(reservations.startAt, new Date(now - 6 * 60 * MINUTE)),
       lt5(reservations.startAt, new Date(now + 24 * 60 * MINUTE))
@@ -3568,25 +3636,25 @@ async function floorSnapshot(q, branchId, now) {
 }
 
 // src/services/manualEntry.ts
-import { and as and14, eq as eq14, gte as gte4, sql as sql6 } from "drizzle-orm";
+import { and as and15, eq as eq15, gte as gte4, sql as sql6 } from "drizzle-orm";
 import { DateTime as DateTime4 } from "luxon";
-import { z as z11 } from "zod";
-var manualEntryInput = z11.object({
+import { z as z12 } from "zod";
+var manualEntryInput = z12.object({
   /** Business day this entry belongs to, YYYY-MM-DD. */
-  day: z11.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  day: z12.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   /** Station name as shown on the ledger (e.g. "جهاز 1", "VIP 1"). */
-  stationName: z11.string().trim().min(1).max(80),
+  stationName: z12.string().trim().min(1).max(80),
   /** Duration in minutes that was played. */
-  durationMinutes: z11.number().int().min(1).max(24 * 60),
+  durationMinutes: z12.number().int().min(1).max(24 * 60),
   /** Total amount in minor currency units (e.g. JOD: 8350 = 8.350 JD). */
-  total: z11.number().int().min(1),
+  total: z12.number().int().min(1),
   /** Payment method. */
-  method: z11.enum(["cash", "card"]).default("cash"),
+  method: z12.enum(["cash", "card"]).default("cash"),
   /** Optional note shown on the ledger row. */
-  note: z11.string().trim().max(200).nullish()
+  note: z12.string().trim().max(200).nullish()
 });
 async function matchStationId(tx, branchId, stationName) {
-  const rows = await tx.select({ id: stations.id, name: stations.name }).from(stations).where(eq14(stations.branchId, branchId));
+  const rows = await tx.select({ id: stations.id, name: stations.name }).from(stations).where(eq15(stations.branchId, branchId));
   const norm = (s) => s.trim().toLowerCase().replace(/[\s_-]+/g, "");
   const target = norm(stationName);
   for (const r of rows) {
@@ -3606,7 +3674,7 @@ async function matchStationId(tx, branchId, stationName) {
 }
 async function insertManualBill(tx, branch, now, actorId, entry) {
   const openDay = await currentDay(tx, branch, now);
-  let [dayRow] = await tx.select().from(businessDays).where(and14(eq14(businessDays.branchId, branch.id), eq14(businessDays.day, entry.day)));
+  let [dayRow] = await tx.select().from(businessDays).where(and15(eq15(businessDays.branchId, branch.id), eq15(businessDays.day, entry.day)));
   if (!dayRow) {
     const range = businessDayRange(entry.day, branch.timezone, branch.settings.day.cutoff);
     const isPast = entry.day < openDay;
@@ -3621,13 +3689,13 @@ async function insertManualBill(tx, branch, now, actorId, entry) {
       auto: isPast,
       archived: false
     });
-    [dayRow] = await tx.select().from(businessDays).where(eq14(businessDays.id, id));
+    [dayRow] = await tx.select().from(businessDays).where(eq15(businessDays.id, id));
   } else if (dayRow.archived) {
-    await tx.update(businessDays).set({ archived: false }).where(eq14(businessDays.id, dayRow.id));
+    await tx.update(businessDays).set({ archived: false }).where(eq15(businessDays.id, dayRow.id));
   }
   const shift = entry.day === openDay ? await openShift(tx, branch.id) : null;
   const stationId = await matchStationId(tx, branch.id, entry.stationName);
-  const [seq] = await tx.update(branches).set({ billSeq: sql6`${branches.billSeq} + 1` }).where(eq14(branches.id, branch.id)).returning({ number: branches.billSeq });
+  const [seq] = await tx.update(branches).set({ billSeq: sql6`${branches.billSeq} + 1` }).where(eq15(branches.id, branch.id)).returning({ number: branches.billSeq });
   const playedMs = entry.durationMinutes * 60 * 1e3;
   const billId = newId();
   await tx.insert(bills).values({
@@ -3686,10 +3754,10 @@ async function insertManualBill(tx, branch, now, actorId, entry) {
     createdBy: actorId,
     approvedBy: null
   });
-  const [updatedDayRow] = await tx.select().from(businessDays).where(and14(eq14(businessDays.branchId, branch.id), eq14(businessDays.day, entry.day)));
+  const [updatedDayRow] = await tx.select().from(businessDays).where(and15(eq15(businessDays.branchId, branch.id), eq15(businessDays.day, entry.day)));
   if (updatedDayRow?.status === "closed") {
     const report = await buildDayReport(tx, branch, entry.day, now);
-    await tx.update(businessDays).set({ report }).where(eq14(businessDays.id, updatedDayRow.id));
+    await tx.update(businessDays).set({ report }).where(eq15(businessDays.id, updatedDayRow.id));
   }
   return { billId, number: seq.number };
 }
@@ -3729,7 +3797,7 @@ async function ensureDay11PaperSessions(ctx2) {
       const todayIso = businessDayOf(now, branch.timezone, branch.settings.day.cutoff);
       const yearMonth = todayIso.slice(0, 7);
       const targetDay = `${yearMonth}-11`;
-      const existingBills = await tx.select({ breakdown: bills.breakdown, status: bills.status }).from(bills).where(and14(eq14(bills.branchId, branch.id), eq14(bills.businessDay, targetDay)));
+      const existingBills = await tx.select({ breakdown: bills.breakdown, status: bills.status }).from(bills).where(and15(eq15(bills.branchId, branch.id), eq15(bills.businessDay, targetDay)));
       const existingKeys = new Set(
         existingBills.map((row) => row.breakdown?.paperSeedKey).filter((k) => !!k)
       );
@@ -3751,15 +3819,15 @@ async function shiftLedgerDatesFromOct13(ctx2) {
   const allBranches = await ctx2.db.select({ id: branches.id }).from(branches);
   const now = ctx2.clock.now();
   for (const b of allBranches) {
-    const [alreadyDone] = await ctx2.db.select({ id: events.id }).from(events).where(and14(eq14(events.branchId, b.id), eq14(events.type, "system.ledger_shifted_oct13_v1")));
+    const [alreadyDone] = await ctx2.db.select({ id: events.id }).from(events).where(and15(eq15(events.branchId, b.id), eq15(events.type, "system.ledger_shifted_oct13_v1")));
     if (alreadyDone) continue;
     await ctx2.db.transaction(async (tx) => {
       const branch = await getBranch(tx, b.id);
       const [allBills, allPayments, allShifts, allDays] = await Promise.all([
-        tx.select({ day: bills.businessDay }).from(bills).where(and14(eq14(bills.branchId, b.id), gte4(bills.businessDay, "2026-10-13"))),
-        tx.select({ day: payments.businessDay }).from(payments).where(and14(eq14(payments.branchId, b.id), gte4(payments.businessDay, "2026-10-13"))),
-        tx.select({ day: shifts.businessDay }).from(shifts).where(and14(eq14(shifts.branchId, b.id), gte4(shifts.businessDay, "2026-10-13"))),
-        tx.select({ day: businessDays.day }).from(businessDays).where(and14(eq14(businessDays.branchId, b.id), gte4(businessDays.day, "2026-10-13")))
+        tx.select({ day: bills.businessDay }).from(bills).where(and15(eq15(bills.branchId, b.id), gte4(bills.businessDay, "2026-10-13"))),
+        tx.select({ day: payments.businessDay }).from(payments).where(and15(eq15(payments.branchId, b.id), gte4(payments.businessDay, "2026-10-13"))),
+        tx.select({ day: shifts.businessDay }).from(shifts).where(and15(eq15(shifts.branchId, b.id), gte4(shifts.businessDay, "2026-10-13"))),
+        tx.select({ day: businessDays.day }).from(businessDays).where(and15(eq15(businessDays.branchId, b.id), gte4(businessDays.day, "2026-10-13")))
       ]);
       const daysSet = /* @__PURE__ */ new Set();
       for (const r of allBills) if (r.day) daysSet.add(r.day);
@@ -3771,16 +3839,16 @@ async function shiftLedgerDatesFromOct13(ctx2) {
       for (const oldDay of sortedDays) {
         const prevDay = DateTime4.fromISO(oldDay).minus({ days: 1 }).toISODate();
         touchedTargetDays.add(prevDay);
-        await tx.update(bills).set({ businessDay: prevDay }).where(and14(eq14(bills.branchId, b.id), eq14(bills.businessDay, oldDay)));
-        await tx.update(payments).set({ businessDay: prevDay }).where(and14(eq14(payments.branchId, b.id), eq14(payments.businessDay, oldDay)));
-        await tx.update(shifts).set({ businessDay: prevDay }).where(and14(eq14(shifts.branchId, b.id), eq14(shifts.businessDay, oldDay)));
-        await tx.update(cashWithdrawals).set({ businessDay: prevDay }).where(and14(eq14(cashWithdrawals.branchId, b.id), eq14(cashWithdrawals.businessDay, oldDay)));
-        await tx.update(stockMovements).set({ businessDay: prevDay }).where(and14(eq14(stockMovements.branchId, b.id), eq14(stockMovements.businessDay, oldDay)));
-        await tx.update(dayCarries).set({ businessDay: prevDay }).where(and14(eq14(dayCarries.branchId, b.id), eq14(dayCarries.businessDay, oldDay)));
-        await tx.update(rewards).set({ earnedDay: prevDay }).where(and14(eq14(rewards.branchId, b.id), eq14(rewards.earnedDay, oldDay)));
+        await tx.update(bills).set({ businessDay: prevDay }).where(and15(eq15(bills.branchId, b.id), eq15(bills.businessDay, oldDay)));
+        await tx.update(payments).set({ businessDay: prevDay }).where(and15(eq15(payments.branchId, b.id), eq15(payments.businessDay, oldDay)));
+        await tx.update(shifts).set({ businessDay: prevDay }).where(and15(eq15(shifts.branchId, b.id), eq15(shifts.businessDay, oldDay)));
+        await tx.update(cashWithdrawals).set({ businessDay: prevDay }).where(and15(eq15(cashWithdrawals.branchId, b.id), eq15(cashWithdrawals.businessDay, oldDay)));
+        await tx.update(stockMovements).set({ businessDay: prevDay }).where(and15(eq15(stockMovements.branchId, b.id), eq15(stockMovements.businessDay, oldDay)));
+        await tx.update(dayCarries).set({ businessDay: prevDay }).where(and15(eq15(dayCarries.branchId, b.id), eq15(dayCarries.businessDay, oldDay)));
+        await tx.update(rewards).set({ earnedDay: prevDay }).where(and15(eq15(rewards.branchId, b.id), eq15(rewards.earnedDay, oldDay)));
       }
       for (const targetDay of touchedTargetDays) {
-        const [existing] = await tx.select().from(businessDays).where(and14(eq14(businessDays.branchId, b.id), eq14(businessDays.day, targetDay)));
+        const [existing] = await tx.select().from(businessDays).where(and15(eq15(businessDays.branchId, b.id), eq15(businessDays.day, targetDay)));
         if (!existing) {
           const range = businessDayRange(targetDay, branch.timezone, branch.settings.day.cutoff);
           await tx.insert(businessDays).values({
@@ -3795,18 +3863,18 @@ async function shiftLedgerDatesFromOct13(ctx2) {
           });
         }
       }
-      const [currentOpen] = await tx.select().from(businessDays).where(and14(eq14(businessDays.branchId, b.id), eq14(businessDays.status, "open")));
+      const [currentOpen] = await tx.select().from(businessDays).where(and15(eq15(businessDays.branchId, b.id), eq15(businessDays.status, "open")));
       if (currentOpen && currentOpen.day >= "2026-10-13") {
         const shiftedOpenDay = DateTime4.fromISO(currentOpen.day).minus({ days: 1 }).toISODate();
-        await tx.update(businessDays).set({ status: "open" }).where(and14(eq14(businessDays.branchId, b.id), eq14(businessDays.day, shiftedOpenDay)));
-        await tx.delete(businessDays).where(and14(eq14(businessDays.branchId, b.id), eq14(businessDays.day, currentOpen.day)));
+        await tx.update(businessDays).set({ status: "open" }).where(and15(eq15(businessDays.branchId, b.id), eq15(businessDays.day, shiftedOpenDay)));
+        await tx.delete(businessDays).where(and15(eq15(businessDays.branchId, b.id), eq15(businessDays.day, currentOpen.day)));
       }
       for (const targetDay of touchedTargetDays) {
-        const [d] = await tx.select().from(businessDays).where(and14(eq14(businessDays.branchId, b.id), eq14(businessDays.day, targetDay)));
+        const [d] = await tx.select().from(businessDays).where(and15(eq15(businessDays.branchId, b.id), eq15(businessDays.day, targetDay)));
         if (d && d.status === "closed") {
           try {
             const report = await buildDayReport(tx, branch, targetDay, now);
-            await tx.update(businessDays).set({ report }).where(eq14(businessDays.id, d.id));
+            await tx.update(businessDays).set({ report }).where(eq15(businessDays.id, d.id));
           } catch {
           }
         }
@@ -3827,76 +3895,76 @@ async function shiftLedgerDatesFromOct13(ctx2) {
 }
 
 // src/services/setup.ts
-import { and as and15, eq as eq15, inArray as inArray12, isNull as isNull5 } from "drizzle-orm";
-import { z as z12 } from "zod";
+import { and as and16, eq as eq16, inArray as inArray12, isNull as isNull6 } from "drizzle-orm";
+import { z as z13 } from "zod";
 var SETUP_FORMAT = "lounge-setup";
-var stationRow = z12.object({
-  name: z12.string().trim().min(1).max(40),
-  type: z12.string().trim().min(1).max(20),
-  tier: z12.string().trim().min(1).max(20),
-  zone: z12.string().trim().max(40).default(""),
-  modes: z12.array(z12.string().trim().min(1).max(40)).min(1).max(6),
-  sort: z12.number().int().default(0),
-  maintenance: z12.boolean().default(false),
-  maintenanceNote: z12.string().trim().max(200).nullish(),
-  active: z12.boolean().default(true)
+var stationRow = z13.object({
+  name: z13.string().trim().min(1).max(40),
+  type: z13.string().trim().min(1).max(20),
+  tier: z13.string().trim().min(1).max(20),
+  zone: z13.string().trim().max(40).default(""),
+  modes: z13.array(z13.string().trim().min(1).max(40)).min(1).max(6),
+  sort: z13.number().int().default(0),
+  maintenance: z13.boolean().default(false),
+  maintenanceNote: z13.string().trim().max(200).nullish(),
+  active: z13.boolean().default(true)
 });
-var stationNames = z12.array(z12.string()).nullish();
-var setupFileSchema = z12.object({
-  format: z12.literal(SETUP_FORMAT),
-  version: z12.literal(1),
-  exportedAt: z12.number().int(),
-  branch: z12.object({
-    name: z12.string().trim().min(1).max(80),
-    timezone: z12.string().min(3).max(60),
-    currency: z12.string().length(3),
-    currencyDecimals: z12.number().int().min(0).max(3),
-    locale: z12.string().min(2).max(10),
-    settings: z12.unknown()
+var stationNames = z13.array(z13.string()).nullish();
+var setupFileSchema = z13.object({
+  format: z13.literal(SETUP_FORMAT),
+  version: z13.literal(1),
+  exportedAt: z13.number().int(),
+  branch: z13.object({
+    name: z13.string().trim().min(1).max(80),
+    timezone: z13.string().min(3).max(60),
+    currency: z13.string().length(3),
+    currencyDecimals: z13.number().int().min(0).max(3),
+    locale: z13.string().min(2).max(10),
+    settings: z13.unknown()
   }),
-  stations: z12.array(stationRow).max(500),
-  rules: z12.array(
-    z12.object({
-      name: z12.string().trim().min(1).max(80),
-      priority: z12.number().int().min(-1e3).max(1e3),
-      active: z12.boolean(),
+  stations: z13.array(stationRow).max(500),
+  rules: z13.array(
+    z13.object({
+      name: z13.string().trim().min(1).max(80),
+      priority: z13.number().int().min(-1e3).max(1e3),
+      active: z13.boolean(),
       effect: ruleEffectSchema,
       match: ruleMatchSchema.omit({ stationIds: true, startsAt: true, endsAt: true }),
       stationNames
     })
   ).max(500),
-  packages: z12.array(
-    z12.object({
-      name: z12.string().trim().min(1).max(80),
-      minutes: z12.number().int().min(1),
-      price: z12.number().int().min(0),
-      active: z12.boolean(),
+  packages: z13.array(
+    z13.object({
+      name: z13.string().trim().min(1).max(80),
+      minutes: z13.number().int().min(1),
+      price: z13.number().int().min(0),
+      active: z13.boolean(),
       match: packageMatchSchema,
       stationNames
     })
   ).max(200),
-  products: z12.array(
-    z12.object({
-      name: z12.string().trim().min(1).max(60),
-      category: z12.string().trim().min(1).max(40),
-      price: z12.number().int().min(0),
-      trackStock: z12.boolean(),
-      lowStockAt: z12.number().int().min(0),
-      packSize: z12.number().int().min(1).nullish(),
-      active: z12.boolean(),
-      sort: z12.number().int()
+  products: z13.array(
+    z13.object({
+      name: z13.string().trim().min(1).max(60),
+      category: z13.string().trim().min(1).max(40),
+      price: z13.number().int().min(0),
+      trackStock: z13.boolean(),
+      lowStockAt: z13.number().int().min(0),
+      packSize: z13.number().int().min(1).nullish(),
+      active: z13.boolean(),
+      sort: z13.number().int()
     })
   ).max(1e3),
-  controllers: z12.array(z12.object({ number: z12.number().int().min(1).max(9999), note: z12.string().max(200).nullish(), active: z12.boolean() })).max(500)
+  controllers: z13.array(z13.object({ number: z13.number().int().min(1).max(9999), note: z13.string().max(200).nullish(), active: z13.boolean() })).max(500)
 });
 async function exportSetup(q, actor, now) {
   const branch = await getBranch(q, actor.branchId);
   const [st, rules, pkgs, prods, ctrls] = await Promise.all([
-    q.select().from(stations).where(and15(eq15(stations.branchId, branch.id), isNull5(stations.archivedAt))),
+    q.select().from(stations).where(and16(eq16(stations.branchId, branch.id), isNull6(stations.archivedAt))),
     listCurrentRules(q, branch.id, now),
-    q.select().from(packages).where(eq15(packages.branchId, branch.id)),
-    q.select().from(products).where(and15(eq15(products.branchId, branch.id), isNull5(products.archivedAt))),
-    q.select().from(controllers).where(eq15(controllers.branchId, branch.id))
+    q.select().from(packages).where(eq16(packages.branchId, branch.id)),
+    q.select().from(products).where(and16(eq16(products.branchId, branch.id), isNull6(products.archivedAt))),
+    q.select().from(controllers).where(eq16(controllers.branchId, branch.id))
   ]);
   const nameOf = new Map(st.map((s) => [s.id, s.name]));
   const split = (match) => {
@@ -3934,10 +4002,10 @@ async function importSetup(ctx2, actor, raw) {
   return mutate(ctx2, actor, async (tx, record) => {
     const now = new Date(ctx2.clock.now());
     const branchId = actor.branchId;
-    const [hasStation] = await tx.select({ id: stations.id }).from(stations).where(and15(eq15(stations.branchId, branchId), isNull5(stations.archivedAt))).limit(1);
-    const [hasProduct] = await tx.select({ id: products.id }).from(products).where(and15(eq15(products.branchId, branchId), isNull5(products.archivedAt))).limit(1);
-    const [hasSession] = await tx.select({ id: sessions.id }).from(sessions).where(eq15(sessions.branchId, branchId)).limit(1);
-    const [hasPayment] = await tx.select({ id: payments.id }).from(payments).where(eq15(payments.branchId, branchId)).limit(1);
+    const [hasStation] = await tx.select({ id: stations.id }).from(stations).where(and16(eq16(stations.branchId, branchId), isNull6(stations.archivedAt))).limit(1);
+    const [hasProduct] = await tx.select({ id: products.id }).from(products).where(and16(eq16(products.branchId, branchId), isNull6(products.archivedAt))).limit(1);
+    const [hasSession] = await tx.select({ id: sessions.id }).from(sessions).where(eq16(sessions.branchId, branchId)).limit(1);
+    const [hasPayment] = await tx.select({ id: payments.id }).from(payments).where(eq16(payments.branchId, branchId)).limit(1);
     if (hasStation || hasProduct || hasSession || hasPayment) {
       throw new DomainError("import_not_empty", "Setup can only be imported into an empty shop");
     }
@@ -3949,7 +4017,7 @@ async function importSetup(ctx2, actor, raw) {
       locale: file.branch.locale,
       settings,
       updatedAt: now
-    }).where(eq15(branches.id, branchId));
+    }).where(eq16(branches.id, branchId));
     const idOf = /* @__PURE__ */ new Map();
     if (file.stations.length) {
       const rows = file.stations.map((s) => {
@@ -3991,7 +4059,7 @@ async function importSetup(ctx2, actor, raw) {
     }
     if (file.controllers.length) {
       const numbers = file.controllers.map((c) => c.number);
-      const existing = await tx.select({ n: controllers.number }).from(controllers).where(and15(eq15(controllers.branchId, branchId), inArray12(controllers.number, numbers)));
+      const existing = await tx.select({ n: controllers.number }).from(controllers).where(and16(eq16(controllers.branchId, branchId), inArray12(controllers.number, numbers)));
       const taken = new Set(existing.map((e) => e.n));
       const fresh = file.controllers.filter((c) => !taken.has(c.number));
       if (fresh.length) {
@@ -4005,12 +4073,12 @@ async function importSetup(ctx2, actor, raw) {
 }
 
 // src/services/customers.ts
-import { and as and16, count, eq as eq16, isNotNull as isNotNull2, max as max2 } from "drizzle-orm";
-import { z as z13 } from "zod";
+import { and as and17, count, eq as eq17, isNotNull as isNotNull2, max as max2 } from "drizzle-orm";
+import { z as z14 } from "zod";
 async function listCustomers(q, orgId, branchId) {
-  const rows = await q.select({ id: customers.id, name: customers.name, phone: customers.phone, notes: customers.notes, createdAt: customers.createdAt }).from(customers).where(and16(eq16(customers.orgId, orgId), isNotNull2(customers.phone)));
-  const visits = await q.select({ customerId: sessions.customerId, visits: count(), last: max2(sessions.startedAt) }).from(sessions).where(and16(eq16(sessions.branchId, branchId), isNotNull2(sessions.customerId))).groupBy(sessions.customerId);
-  const free = await q.select({ customerId: rewards.customerId, n: count() }).from(rewards).where(and16(eq16(rewards.branchId, branchId), eq16(rewards.status, "available"))).groupBy(rewards.customerId);
+  const rows = await q.select({ id: customers.id, name: customers.name, phone: customers.phone, notes: customers.notes, createdAt: customers.createdAt }).from(customers).where(and17(eq17(customers.orgId, orgId), isNotNull2(customers.phone)));
+  const visits = await q.select({ customerId: sessions.customerId, visits: count(), last: max2(sessions.startedAt) }).from(sessions).where(and17(eq17(sessions.branchId, branchId), isNotNull2(sessions.customerId))).groupBy(sessions.customerId);
+  const free = await q.select({ customerId: rewards.customerId, n: count() }).from(rewards).where(and17(eq17(rewards.branchId, branchId), eq17(rewards.status, "available"))).groupBy(rewards.customerId);
   const v = new Map(visits.map((x) => [x.customerId, x]));
   const f = new Map(free.map((x) => [x.customerId, x.n]));
   return rows.map((c) => ({
@@ -4024,10 +4092,10 @@ async function listCustomers(q, orgId, branchId) {
     freeAvailable: f.get(c.id) ?? 0
   })).sort((a, b) => (b.lastVisitAt ?? b.createdAt) - (a.lastVisitAt ?? a.createdAt));
 }
-var createCustomerInput = z13.object({
-  phone: z13.string().trim().min(1).max(30),
-  name: z13.string().trim().max(80).nullish(),
-  notes: z13.string().trim().max(300).nullish()
+var createCustomerInput = z14.object({
+  phone: z14.string().trim().min(1).max(30),
+  name: z14.string().trim().max(80).nullish(),
+  notes: z14.string().trim().max(300).nullish()
 });
 async function createCustomer(ctx2, actor, raw) {
   const input = createCustomerInput.parse(raw);
@@ -4035,14 +4103,14 @@ async function createCustomer(ctx2, actor, raw) {
     const branch = await getBranch(tx, actor.branchId);
     const c = await customerForPhone(tx, branch, { phone: input.phone, name: input.name, strict: true });
     if (!c) throw new DomainError("invalid_phone", "This phone number is not valid");
-    if (input.notes) await tx.update(customers).set({ notes: input.notes, updatedAt: new Date(ctx2.clock.now()) }).where(eq16(customers.id, c.id));
+    if (input.notes) await tx.update(customers).set({ notes: input.notes, updatedAt: new Date(ctx2.clock.now()) }).where(eq17(customers.id, c.id));
     await record({ type: "customer.saved", entity: "customer", entityId: c.id, payload: { phone: c.phone } });
     return c;
   });
 }
-var updateCustomerInput = z13.object({
-  name: z13.string().trim().min(1).max(80).optional(),
-  notes: z13.string().trim().max(300).nullish()
+var updateCustomerInput = z14.object({
+  name: z14.string().trim().min(1).max(80).optional(),
+  notes: z14.string().trim().max(300).nullish()
 });
 async function updateCustomer(ctx2, actor, id, raw) {
   const input = updateCustomerInput.parse(raw);
@@ -4050,7 +4118,7 @@ async function updateCustomer(ctx2, actor, id, raw) {
     const set = { updatedAt: new Date(ctx2.clock.now()) };
     if (input.name !== void 0) set.name = input.name;
     if (input.notes !== void 0) set.notes = input.notes || null;
-    const [row] = await tx.update(customers).set(set).where(and16(eq16(customers.id, id), eq16(customers.orgId, actor.orgId))).returning({ id: customers.id });
+    const [row] = await tx.update(customers).set(set).where(and17(eq17(customers.id, id), eq17(customers.orgId, actor.orgId))).returning({ id: customers.id });
     if (!row) throw notFound("customer");
     await record({ type: "customer.updated", entity: "customer", entityId: id });
     return { id };
@@ -4058,29 +4126,29 @@ async function updateCustomer(ctx2, actor, id, raw) {
 }
 
 // src/services/stock.ts
-import { and as and17, asc as asc7, desc as desc4, eq as eq17, inArray as inArray13, isNull as isNull6, sql as sql7 } from "drizzle-orm";
-import { z as z14 } from "zod";
-var receiveLine = z14.object({
+import { and as and18, asc as asc8, desc as desc4, eq as eq18, inArray as inArray13, isNull as isNull7, sql as sql7 } from "drizzle-orm";
+import { z as z15 } from "zod";
+var receiveLine = z15.object({
   /** An existing product… */
-  productId: z14.uuid().nullish(),
+  productId: z15.uuid().nullish(),
   /** …or a new one created on the spot. */
-  newProduct: z14.object({ name: z14.string().trim().min(1).max(60), category: z14.string().trim().min(1).max(40) }).nullish(),
-  cartons: z14.number().int().min(1).max(500),
+  newProduct: z15.object({ name: z15.string().trim().min(1).max(60), category: z15.string().trim().min(1).max(40) }).nullish(),
+  cartons: z15.number().int().min(1).max(500),
   /** Pieces in one carton. */
-  packSize: z14.number().int().min(1).max(1e3),
+  packSize: z15.number().int().min(1).max(1e3),
   /** Selling price per piece (minor units). Absent = keep the current price. */
-  price: z14.number().int().min(0).nullish()
+  price: z15.number().int().min(0).nullish()
 }).refine((l) => !!l.productId !== !!l.newProduct, { message: "Choose a product or name a new one" });
-var receiveStockInput = z14.object({
-  lines: z14.array(receiveLine).min(1).max(50),
-  note: z14.string().trim().max(200).nullish()
+var receiveStockInput = z15.object({
+  lines: z15.array(receiveLine).min(1).max(50),
+  note: z15.string().trim().max(200).nullish()
 });
-var adjustStockInput = z14.object({
-  countedQty: z14.number().int().min(0).max(1e6),
-  reason: z14.string().trim().max(200).nullish()
+var adjustStockInput = z15.object({
+  countedQty: z15.number().int().min(0).max(1e6),
+  reason: z15.string().trim().max(200).nullish()
 });
 async function listStock(q, branchId) {
-  return q.select().from(products).where(and17(eq17(products.branchId, branchId), eq17(products.active, true), isNull6(products.archivedAt))).orderBy(desc4(products.trackStock), asc7(products.category), asc7(products.sort), asc7(products.name));
+  return q.select().from(products).where(and18(eq18(products.branchId, branchId), eq18(products.active, true), isNull7(products.archivedAt))).orderBy(desc4(products.trackStock), asc8(products.category), asc8(products.sort), asc8(products.name));
 }
 async function receiveStock(ctx2, actor, raw) {
   const input = receiveStockInput.parse(raw);
@@ -4092,7 +4160,7 @@ async function receiveStock(ctx2, actor, raw) {
     for (const line of input.lines) {
       let productId = line.productId ?? null;
       if (!productId) {
-        const [same] = await tx.select({ id: products.id }).from(products).where(and17(eq17(products.branchId, branch.id), isNull6(products.archivedAt), sql7`lower(${products.name}) = lower(${line.newProduct.name})`));
+        const [same] = await tx.select({ id: products.id }).from(products).where(and18(eq18(products.branchId, branch.id), isNull7(products.archivedAt), sql7`lower(${products.name}) = lower(${line.newProduct.name})`));
         if (same) throw new DomainError("name_taken", "A product with this name already exists \u2014 pick it from the list");
         productId = newId();
         await tx.insert(products).values({
@@ -4108,7 +4176,7 @@ async function receiveStock(ctx2, actor, raw) {
         });
         await record({ type: "product.created", entity: "product", entityId: productId, payload: { ...line.newProduct, price: line.price ?? 0 } });
       }
-      const [p] = await tx.select().from(products).where(and17(eq17(products.id, productId), eq17(products.branchId, branch.id), isNull6(products.archivedAt)));
+      const [p] = await tx.select().from(products).where(and18(eq18(products.id, productId), eq18(products.branchId, branch.id), isNull7(products.archivedAt)));
       if (!p) throw notFound("product");
       const added = line.cartons * line.packSize;
       const [{ stockQty } = { stockQty: 0 }] = await tx.update(products).set({
@@ -4118,7 +4186,7 @@ async function receiveStock(ctx2, actor, raw) {
         packSize: line.packSize,
         ...line.price != null ? { price: line.price } : {},
         updatedAt: new Date(now)
-      }).where(eq17(products.id, p.id)).returning({ stockQty: products.stockQty });
+      }).where(eq18(products.id, p.id)).returning({ stockQty: products.stockQty });
       await tx.insert(stockMovements).values({
         id: newId(),
         branchId: branch.id,
@@ -4143,10 +4211,10 @@ async function adjustStock(ctx2, actor, productId, raw) {
   return mutate(ctx2, actor, async (tx, record) => {
     const now = ctx2.clock.now();
     const branch = await getBranch(tx, actor.branchId);
-    const [p] = await tx.select().from(products).where(and17(eq17(products.id, productId), eq17(products.branchId, branch.id)));
+    const [p] = await tx.select().from(products).where(and18(eq18(products.id, productId), eq18(products.branchId, branch.id)));
     if (!p) throw notFound("product");
     const delta = input.countedQty - p.stockQty;
-    await tx.update(products).set({ stockQty: input.countedQty, trackStock: true, updatedAt: new Date(now) }).where(eq17(products.id, p.id));
+    await tx.update(products).set({ stockQty: input.countedQty, trackStock: true, updatedAt: new Date(now) }).where(eq18(products.id, p.id));
     await tx.insert(stockMovements).values({
       id: newId(),
       branchId: branch.id,
@@ -4181,10 +4249,10 @@ async function listMovements(q, branchId, opts) {
     businessDay: stockMovements.businessDay,
     createdBy: stockMovements.createdBy,
     createdAt: stockMovements.createdAt
-  }).from(stockMovements).innerJoin(products, eq17(products.id, stockMovements.productId)).where(
-    and17(
-      eq17(stockMovements.branchId, branchId),
-      ...opts.productId ? [eq17(stockMovements.productId, opts.productId)] : []
+  }).from(stockMovements).innerJoin(products, eq18(products.id, stockMovements.productId)).where(
+    and18(
+      eq18(stockMovements.branchId, branchId),
+      ...opts.productId ? [eq18(stockMovements.productId, opts.productId)] : []
     )
   ).orderBy(desc4(stockMovements.createdAt)).limit(opts.limit);
   const ids = [...new Set(rows.map((r) => r.createdBy).filter((x) => !!x))];
@@ -4194,24 +4262,24 @@ async function listMovements(q, branchId, opts) {
 }
 
 // src/services/reservations.ts
-import { and as and18, asc as asc8, eq as eq18, gte as gte5, inArray as inArray14, isNull as isNull7, lt as lt6 } from "drizzle-orm";
-import { z as z15 } from "zod";
-var createReservationInput = z15.object({
-  stationId: z15.uuid(),
-  startAt: z15.number().int(),
-  minutes: z15.number().int().min(15).max(24 * 60),
-  mode: z15.string().min(1).max(40),
-  customerName: z15.string().trim().min(1).max(80),
-  customerPhone: z15.string().trim().max(30).nullish(),
-  deposit: z15.object({ amount: z15.number().int().min(1), method: z15.enum(["cash", "card"]) }).nullish(),
-  note: z15.string().trim().max(300).nullish()
+import { and as and19, asc as asc9, eq as eq19, gte as gte5, inArray as inArray14, isNull as isNull8, lt as lt6 } from "drizzle-orm";
+import { z as z16 } from "zod";
+var createReservationInput = z16.object({
+  stationId: z16.uuid(),
+  startAt: z16.number().int(),
+  minutes: z16.number().int().min(15).max(24 * 60),
+  mode: z16.string().min(1).max(40),
+  customerName: z16.string().trim().min(1).max(80),
+  customerPhone: z16.string().trim().max(30).nullish(),
+  deposit: z16.object({ amount: z16.number().int().min(1), method: z16.enum(["cash", "card"]) }).nullish(),
+  note: z16.string().trim().max(300).nullish()
 });
-var cancelReservationInput = z15.object({
-  refundMethod: z15.enum(["cash", "card"]).default("cash"),
-  reason: z15.string().trim().max(200).nullish()
+var cancelReservationInput = z16.object({
+  refundMethod: z16.enum(["cash", "card"]).default("cash"),
+  reason: z16.string().trim().max(200).nullish()
 });
-var refundReservationInput = z15.object({
-  method: z15.enum(["cash", "card"]).default("cash")
+var refundReservationInput = z16.object({
+  method: z16.enum(["cash", "card"]).default("cash")
 });
 var like2 = (r) => ({
   startAt: r.startAt.getTime(),
@@ -4220,7 +4288,7 @@ var like2 = (r) => ({
   status: r.status
 });
 async function getReservation(q, branchId, id) {
-  const [r] = await q.select().from(reservations).where(and18(eq18(reservations.id, id), eq18(reservations.branchId, branchId)));
+  const [r] = await q.select().from(reservations).where(and19(eq19(reservations.id, id), eq19(reservations.branchId, branchId)));
   if (!r) throw notFound("reservation");
   return r;
 }
@@ -4233,8 +4301,8 @@ async function createReservation(ctx2, actor, raw) {
     assertUsable(station2, input.mode);
     if (input.startAt < now - 5 * MINUTE) throw new DomainError("reservation_in_past", "Reservation time is in the past");
     const sameStation = await tx.select().from(reservations).where(
-      and18(
-        eq18(reservations.stationId, station2.id),
+      and19(
+        eq19(reservations.stationId, station2.id),
         inArray14(reservations.status, ["confirmed", "checked_in"]),
         gte5(reservations.startAt, new Date(input.startAt - 24 * 60 * MINUTE)),
         lt6(reservations.startAt, new Date(input.startAt + input.minutes * MINUTE))
@@ -4310,7 +4378,7 @@ async function cancelReservation(ctx2, actor, id, raw) {
     if (r.status !== "confirmed") throw new DomainError("reservation_not_confirmed", "Only a confirmed reservation can be cancelled");
     const outcome = evaluateCancellation(like2(r), now, branch.settings.reservations);
     await refundDeposit(tx, branch, actor, r, outcome.refund, input.refundMethod, now);
-    await tx.update(reservations).set({ status: "cancelled", fee: outcome.fee, refunded: outcome.refund, cancelledAt: new Date(now), updatedAt: new Date(now) }).where(eq18(reservations.id, id));
+    await tx.update(reservations).set({ status: "cancelled", fee: outcome.fee, refunded: outcome.refund, cancelledAt: new Date(now), updatedAt: new Date(now) }).where(eq19(reservations.id, id));
     await record({
       type: "reservation.cancelled",
       entity: "reservation",
@@ -4331,7 +4399,7 @@ async function refundReservation(ctx2, actor, id, raw) {
     const owed = r.deposit - r.fee - r.refunded;
     if (owed <= 0) throw new DomainError("not_refundable", "Nothing to refund");
     await refundDeposit(tx, branch, actor, r, owed, input.method, now);
-    await tx.update(reservations).set({ refunded: r.refunded + owed, updatedAt: new Date(now) }).where(eq18(reservations.id, id));
+    await tx.update(reservations).set({ refunded: r.refunded + owed, updatedAt: new Date(now) }).where(eq19(reservations.id, id));
     await record({ type: "reservation.refunded", entity: "reservation", entityId: id, payload: { amount: owed } });
     return { id, refunded: owed };
   });
@@ -4351,29 +4419,29 @@ async function deleteReservation(ctx2, actor, id) {
       ...r.status === "confirmed" ? { status: "cancelled", cancelledAt: now } : {},
       archivedAt: now,
       updatedAt: now
-    }).where(eq18(reservations.id, id));
+    }).where(eq19(reservations.id, id));
     await record({ type: "reservation.deleted", entity: "reservation", entityId: id, payload: { customerName: r.customerName, status: r.status } });
     return { id };
   });
 }
 async function listReservations(q, branchId, from, to) {
   return q.select().from(reservations).where(
-    and18(
-      eq18(reservations.branchId, branchId),
-      isNull7(reservations.archivedAt),
+    and19(
+      eq19(reservations.branchId, branchId),
+      isNull8(reservations.archivedAt),
       gte5(reservations.startAt, new Date(from)),
       lt6(reservations.startAt, new Date(to))
     )
-  ).orderBy(asc8(reservations.startAt));
+  ).orderBy(asc9(reservations.startAt));
 }
 async function sweepNoShows(ctx2, branchId) {
   const now = ctx2.clock.now();
   const branch = await getBranch(ctx2.db, branchId);
-  const due = (await ctx2.db.select().from(reservations).where(and18(eq18(reservations.branchId, branchId), eq18(reservations.status, "confirmed"), lt6(reservations.startAt, new Date(now))))).filter((r) => isNoShow(like2(r), now, branch.settings.reservations));
+  const due = (await ctx2.db.select().from(reservations).where(and19(eq19(reservations.branchId, branchId), eq19(reservations.status, "confirmed"), lt6(reservations.startAt, new Date(now))))).filter((r) => isNoShow(like2(r), now, branch.settings.reservations));
   for (const r of due) {
     await mutate(ctx2, { id: null, branchId }, async (tx, record) => {
       const outcome = noShowOutcome(like2(r), branch.settings.reservations);
-      await tx.update(reservations).set({ status: "no_show", fee: outcome.fee, updatedAt: new Date(now) }).where(and18(eq18(reservations.id, r.id), eq18(reservations.status, "confirmed")));
+      await tx.update(reservations).set({ status: "no_show", fee: outcome.fee, updatedAt: new Date(now) }).where(and19(eq19(reservations.id, r.id), eq19(reservations.status, "confirmed")));
       await record({ type: "reservation.no_show", entity: "reservation", entityId: r.id, payload: { ...outcome } });
     });
   }
@@ -4381,12 +4449,12 @@ async function sweepNoShows(ctx2, branchId) {
 }
 
 // src/services/withdrawals.ts
-import { and as and19, asc as asc9, eq as eq19 } from "drizzle-orm";
-import { z as z16 } from "zod";
-var withdrawalInput = z16.object({
-  amount: z16.number().int().min(1),
+import { and as and20, asc as asc10, eq as eq20 } from "drizzle-orm";
+import { z as z17 } from "zod";
+var withdrawalInput = z17.object({
+  amount: z17.number().int().min(1),
   /** Who took it / what for ("the accountant"). */
-  note: z16.string().trim().max(200).nullish()
+  note: z17.string().trim().max(200).nullish()
 });
 async function createWithdrawal(ctx2, actor, raw) {
   const input = withdrawalInput.parse(raw);
@@ -4410,16 +4478,16 @@ async function createWithdrawal(ctx2, actor, raw) {
     return { id, expectedCash: summary.expectedCash - input.amount };
   });
 }
-var voidWithdrawalInput = z16.object({ reason: z16.string().trim().max(200).nullish() });
+var voidWithdrawalInput = z17.object({ reason: z17.string().trim().max(200).nullish() });
 async function voidWithdrawal(ctx2, actor, id, raw) {
   const input = voidWithdrawalInput.parse(raw ?? {});
   return mutate(ctx2, actor, async (tx, record) => {
     const open = await requireOpenShift(tx, actor.branchId);
-    const [w] = await tx.select().from(cashWithdrawals).where(and19(eq19(cashWithdrawals.id, id), eq19(cashWithdrawals.branchId, actor.branchId)));
+    const [w] = await tx.select().from(cashWithdrawals).where(and20(eq20(cashWithdrawals.id, id), eq20(cashWithdrawals.branchId, actor.branchId)));
     if (!w) throw notFound("withdrawal");
     if (w.status === "void") throw new DomainError("withdrawal_void", "This withdrawal was already cancelled");
     if (w.shiftId !== open.id) throw new DomainError("withdrawal_shift_closed", "That shift is closed, its drawer was counted with this withdrawal");
-    await tx.update(cashWithdrawals).set({ status: "void", voidReason: input.reason || null }).where(eq19(cashWithdrawals.id, id));
+    await tx.update(cashWithdrawals).set({ status: "void", voidReason: input.reason || null }).where(eq20(cashWithdrawals.id, id));
     await record({ type: "cash.withdrawal_voided", entity: "cash_withdrawal", entityId: id, payload: { amount: w.amount }, reason: input.reason ?? null });
     return { id };
   });
@@ -4433,12 +4501,12 @@ async function listWithdrawals(q, branchId, day) {
     status: cashWithdrawals.status,
     createdAt: cashWithdrawals.createdAt,
     userName: users.name
-  }).from(cashWithdrawals).leftJoin(users, eq19(users.id, cashWithdrawals.createdBy)).where(and19(eq19(cashWithdrawals.branchId, branchId), eq19(cashWithdrawals.businessDay, day), eq19(cashWithdrawals.status, "active"))).orderBy(asc9(cashWithdrawals.createdAt));
+  }).from(cashWithdrawals).leftJoin(users, eq20(users.id, cashWithdrawals.createdBy)).where(and20(eq20(cashWithdrawals.branchId, branchId), eq20(cashWithdrawals.businessDay, day), eq20(cashWithdrawals.status, "active"))).orderBy(asc10(cashWithdrawals.createdAt));
   return rows.map((r) => ({ ...r, userName: r.userName ?? "", createdAt: r.createdAt.getTime() }));
 }
 
 // src/app.ts
-var idParam = z17.object({ id: z17.uuid() });
+var idParam = z18.object({ id: z18.uuid() });
 async function buildApp(ctx2) {
   const app2 = Fastify({
     logger: ctx2.config.mode === "cloud" ? true : { level: "warn" },
@@ -4493,7 +4561,7 @@ async function buildApp(ctx2) {
     const h = req.headers.authorization;
     if (!h?.startsWith("Bearer ")) throw unauthorized();
     const actor = await verifyToken(h.slice(7), ctx2.config.jwtSecret);
-    const [u] = await ctx2.db.select({ active: users.active, role: users.role }).from(users).where(eq20(users.id, actor.id));
+    const [u] = await ctx2.db.select({ active: users.active, role: users.role }).from(users).where(eq21(users.id, actor.id));
     if (!u || !u.active) throw unauthorized("Account disabled");
     actor.role = u.role;
     req.actor = actor;
@@ -4517,6 +4585,21 @@ async function buildApp(ctx2) {
       throw new HttpError(401, "access_code_invalid", "Wrong shop code");
     }
   }
+  const linkKey = ctx2.config.pointsLinkKey ? Buffer.from(ctx2.config.pointsLinkKey) : null;
+  function requireLink(req) {
+    const given = req.headers["x-link-key"];
+    if (!linkKey || typeof given !== "string") throw new HttpError(404, "not_found", "Not found");
+    const g = Buffer.from(given);
+    if (g.length !== linkKey.length || !timingSafeEqual2(g, linkKey)) throw new HttpError(401, "link_key_invalid", "Wrong link key");
+  }
+  app2.get("/api/points-link/stations", async (req) => {
+    requireLink(req);
+    return linkStations(ctx2.db);
+  });
+  app2.post("/api/points-link/checkin", async (req) => {
+    requireLink(req);
+    return linkCheckin(ctx2, req.body);
+  });
   app2.get("/api/health", async () => ({ ok: true, mode: ctx2.config.mode, now: now() }));
   app2.get("/api/time", async () => ({ now: now() }));
   app2.get("/api/auth/branches", strict, async (req) => {
@@ -4525,18 +4608,18 @@ async function buildApp(ctx2) {
   });
   app2.get("/api/auth/staff", strict, async (req) => {
     requireAccess(req);
-    const { branchId } = z17.object({ branchId: z17.uuid() }).parse(req.query);
-    const [b] = await ctx2.db.select({ orgId: branches.orgId }).from(branches).where(eq20(branches.id, branchId));
+    const { branchId } = z18.object({ branchId: z18.uuid() }).parse(req.query);
+    const [b] = await ctx2.db.select({ orgId: branches.orgId }).from(branches).where(eq21(branches.id, branchId));
     if (!b) throw notFound("branch");
-    return ctx2.db.select({ id: users.id, name: users.name, role: users.role }).from(users).where(and20(eq20(users.orgId, b.orgId), eq20(users.active, true), or4(isNull8(users.branchId), eq20(users.branchId, branchId)))).orderBy(users.name);
+    return ctx2.db.select({ id: users.id, name: users.name, role: users.role }).from(users).where(and21(eq21(users.orgId, b.orgId), eq21(users.active, true), or4(isNull9(users.branchId), eq21(users.branchId, branchId)))).orderBy(users.name);
   });
   app2.post("/api/auth/login", strict, async (req) => {
     requireAccess(req);
-    const input = z17.object({ userId: z17.uuid(), branchId: z17.uuid(), pin: z17.string().min(4).max(8) }).parse(req.body);
+    const input = z18.object({ userId: z18.uuid(), branchId: z18.uuid(), pin: z18.string().min(4).max(8) }).parse(req.body);
     const wait = checkLockout(input.userId, now());
     if (wait > 0) throw new HttpError(429, "locked", "Too many wrong PINs, try again later", { retryInMs: wait });
-    const [u] = await ctx2.db.select().from(users).where(eq20(users.id, input.userId));
-    const [b] = await ctx2.db.select().from(branches).where(eq20(branches.id, input.branchId));
+    const [u] = await ctx2.db.select().from(users).where(eq21(users.id, input.userId));
+    const [b] = await ctx2.db.select().from(branches).where(eq21(branches.id, input.branchId));
     if (!u || !b || !u.active || u.orgId !== b.orgId || u.branchId && u.branchId !== b.id) throw unauthorized("Wrong PIN");
     if (!await verifyPin(input.pin, u.pinHash)) {
       recordFailure(u.id, now());
@@ -4583,14 +4666,14 @@ async function buildApp(ctx2) {
   app2.get(
     "/api/bills",
     route("reports.view", async (req, actor) => {
-      const { day } = z17.object({ day: z17.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).parse(req.query);
-      return ctx2.db.select().from(bills).where(and20(eq20(bills.branchId, actor.branchId), eq20(bills.businessDay, day))).orderBy(desc5(bills.number));
+      const { day } = z18.object({ day: z18.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).parse(req.query);
+      return ctx2.db.select().from(bills).where(and21(eq21(bills.branchId, actor.branchId), eq21(bills.businessDay, day))).orderBy(desc5(bills.number));
     })
   );
   app2.get(
     "/api/reservations",
     route("floor.view", async (req, actor) => {
-      const q = z17.object({ from: z17.coerce.number().int().optional(), to: z17.coerce.number().int().optional() }).parse(req.query);
+      const q = z18.object({ from: z18.coerce.number().int().optional(), to: z18.coerce.number().int().optional() }).parse(req.query);
       const from = q.from ?? now() - 12 * 60 * MINUTE;
       const to = q.to ?? from + 7 * 24 * 60 * MINUTE;
       const rows = await listReservations(ctx2.db, actor.branchId, from, to);
@@ -4608,7 +4691,7 @@ async function buildApp(ctx2) {
   app2.get(
     "/api/withdrawals",
     route("reports.view", async (req, actor) => {
-      const { day } = z17.object({ day: z17.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).parse(req.query);
+      const { day } = z18.object({ day: z18.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).parse(req.query);
       return listWithdrawals(ctx2.db, actor.branchId, day);
     })
   );
@@ -4618,14 +4701,14 @@ async function buildApp(ctx2) {
   app2.get(
     "/api/reports/day",
     route("reports.view", async (req, actor) => {
-      const { day } = z17.object({ day: z17.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }).parse(req.query);
+      const { day } = z18.object({ day: z18.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }).parse(req.query);
       return dayReport(ctx2.db, actor.branchId, day ?? null, now());
     })
   );
   app2.post("/api/ledger/reset", route("settings.manage", async (req, actor) => resetLedger(ctx2, actor, req.body)));
   app2.post("/api/ledger/manual-entry", route("reports.view", async (req, actor) => addManualEntry(ctx2, actor, req.body)));
   app2.post("/api/days/close", route("day.close", async (req, actor) => closeDay(ctx2, actor, req.body)));
-  const dayQuery = z17.object({ day: z17.string().regex(/^\d{4}-\d{2}-\d{2}$/) });
+  const dayQuery = z18.object({ day: z18.string().regex(/^\d{4}-\d{2}-\d{2}$/) });
   app2.get(
     "/api/reports/sessions",
     route("reports.view", async (req, actor) => sessionsLog(ctx2.db, actor.branchId, dayQuery.parse(req.query).day))
@@ -4633,14 +4716,14 @@ async function buildApp(ctx2) {
   app2.get(
     "/api/reports/month",
     route("reports.view", async (req, actor) => {
-      const { month } = z17.object({ month: z17.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) }).parse(req.query);
+      const { month } = z18.object({ month: z18.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) }).parse(req.query);
       return monthReport(ctx2.db, actor.branchId, month);
     })
   );
   app2.get(
     "/api/reports/range",
     route("reports.view", async (req, actor) => {
-      const { from, to } = z17.object({ from: z17.string().regex(/^\d{4}-\d{2}-\d{2}$/), to: z17.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).parse(req.query);
+      const { from, to } = z18.object({ from: z18.string().regex(/^\d{4}-\d{2}-\d{2}$/), to: z18.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).parse(req.query);
       return rangeReport(ctx2.db, actor.branchId, from, to);
     })
   );
@@ -4660,7 +4743,7 @@ async function buildApp(ctx2) {
   app2.get(
     "/api/stock/movements",
     route("stock.view", async (req, actor) => {
-      const q = z17.object({ productId: z17.uuid().optional(), limit: z17.coerce.number().int().min(1).max(500).default(100) }).parse(req.query);
+      const q = z18.object({ productId: z18.uuid().optional(), limit: z18.coerce.number().int().min(1).max(500).default(100) }).parse(req.query);
       return listMovements(ctx2.db, actor.branchId, q);
     })
   );
@@ -4698,8 +4781,8 @@ async function buildApp(ctx2) {
   app2.get(
     "/api/audit",
     route("audit.view", async (req, actor) => {
-      const { limit, before } = z17.object({ limit: z17.coerce.number().int().min(1).max(500).default(100), before: z17.coerce.number().int().optional() }).parse(req.query);
-      const rows = await ctx2.db.select().from(events).where(eq20(events.branchId, actor.branchId)).orderBy(desc5(events.createdAt)).limit(limit);
+      const { limit, before } = z18.object({ limit: z18.coerce.number().int().min(1).max(500).default(100), before: z18.coerce.number().int().optional() }).parse(req.query);
+      const rows = await ctx2.db.select().from(events).where(eq21(events.branchId, actor.branchId)).orderBy(desc5(events.createdAt)).limit(limit);
       const filtered = before ? rows.filter((r) => r.createdAt.getTime() < before) : rows;
       const ids = [...new Set(filtered.flatMap((r) => [r.actorId, r.approvedBy]).filter((x) => !!x))];
       const names = ids.length ? await ctx2.db.select({ id: users.id, name: users.name }).from(users).where(inArray15(users.id, ids)) : [];
@@ -4769,7 +4852,9 @@ function loadConfig(env = process.env) {
     schedulerIntervalMs: Number(env.LOUNGE_TICK_MS ?? 1e4),
     accessCode: env.LOUNGE_ACCESS_CODE?.trim() || null,
     owner: env.LOUNGE_OWNER_PIN ? { name: env.LOUNGE_OWNER_NAME?.trim() || "\u0627\u0644\u0645\u0627\u0644\u0643", pin: env.LOUNGE_OWNER_PIN.trim() } : null,
-    trustProxy: env.LOUNGE_TRUST_PROXY ? env.LOUNGE_TRUST_PROXY === "true" : mode === "cloud"
+    trustProxy: env.LOUNGE_TRUST_PROXY ? env.LOUNGE_TRUST_PROXY === "true" : mode === "cloud",
+    pointsLinkKey: env.POINTS_LINK_KEY?.trim() || null,
+    pointsUrl: (env.POINTS_URL?.trim() || "https://goat-points.pages.dev").replace(/\/+$/, "")
   };
 }
 function assertSafeConfig(c) {
@@ -4865,7 +4950,7 @@ function attachRealtime(server, ctx2) {
 }
 
 // src/scheduler.ts
-import { and as and21, eq as eq21 } from "drizzle-orm";
+import { and as and22, eq as eq22 } from "drizzle-orm";
 async function tick(ctx2, log2 = () => {
 }) {
   const all = await ctx2.db.select({ id: branches.id, orgId: branches.orgId }).from(branches);
@@ -4885,7 +4970,7 @@ async function autoEndFixed(ctx2, branchId, orgId) {
   const branch = await getBranch(ctx2.db, branchId);
   if (!branch.settings.billing.autoEndFixed) return;
   const now = ctx2.clock.now();
-  const running = await ctx2.db.select().from(sessions).where(and21(eq21(sessions.branchId, branchId), eq21(sessions.status, "running"), eq21(sessions.kind, "fixed")));
+  const running = await ctx2.db.select().from(sessions).where(and22(eq22(sessions.branchId, branchId), eq22(sessions.status, "running"), eq22(sessions.kind, "fixed")));
   const segs = await loadSegments(ctx2.db, running.map((s) => s.id));
   for (const s of running) {
     const state = liveState(toTimeline(s, segs.get(s.id) ?? []), now, branch.settings.billing.endingSoonMinutes);
@@ -4987,18 +5072,18 @@ async function seedIfEmpty(db, opts) {
     });
     await tx.insert(pricingRules).values([
       rule("\u0633\u0627\u0639\u0629 GTA 6", 10, { modes: ["gta6"] }, { kind: "rate", perHour: 2500 }),
-      rule("PS5 \u0641\u0631\u062F\u064A", 0, { stationTypes: ["ps5"], tiers: ["regular"], modes: ["single"] }, { kind: "rate", perHour: 2e3 }),
-      rule("PS5 \u0632\u0648\u062C\u064A", 0, { stationTypes: ["ps5"], tiers: ["regular"], modes: ["multi"] }, { kind: "rate", perHour: 3e3 }),
-      rule("VIP \u0641\u0631\u062F\u064A", 0, { stationTypes: ["ps5"], tiers: ["vip"], modes: ["single"] }, { kind: "rate", perHour: 4e3 }),
-      rule("VIP \u0632\u0648\u062C\u064A", 0, { stationTypes: ["ps5"], tiers: ["vip"], modes: ["multi"] }, { kind: "rate", perHour: 5e3 }),
+      rule("PS5 2 Hands", 0, { stationTypes: ["ps5"], tiers: ["regular"], modes: ["single"] }, { kind: "rate", perHour: 2e3 }),
+      rule("PS5 4 Hands", 0, { stationTypes: ["ps5"], tiers: ["regular"], modes: ["multi"] }, { kind: "rate", perHour: 3e3 }),
+      rule("VIP 2 Hands", 0, { stationTypes: ["ps5"], tiers: ["vip"], modes: ["single"] }, { kind: "rate", perHour: 4e3 }),
+      rule("VIP 4 Hands", 0, { stationTypes: ["ps5"], tiers: ["vip"], modes: ["multi"] }, { kind: "rate", perHour: 5e3 }),
       rule("VR", 0, { stationTypes: ["vr"] }, { kind: "rate", perHour: 8e3 }),
       // Sunday–Thursday afternoons (ISO weekdays: 7 = Sunday … 4 = Thursday)
       rule("Happy Hour", 10, { daysOfWeek: [7, 1, 2, 3, 4], timeFrom: "12:00", timeTo: "16:00" }, { kind: "percent", percent: -20 }),
       rule("\u0644\u064A\u0644\u0629 \u0627\u0644\u0648\u064A\u0643\u0646\u062F", 5, { stationTypes: ["ps5"], daysOfWeek: [4, 5], timeFrom: "20:00", timeTo: "02:00" }, { kind: "percent", percent: 25 }, false)
     ]);
     await tx.insert(packages).values([
-      { id: newId(), branchId, name: "3 \u0633\u0627\u0639\u0627\u062A \u0641\u0631\u062F\u064A", minutes: 180, price: 5e3, match: { stationTypes: ["ps5"], tiers: ["regular"], modes: ["single"] } },
-      { id: newId(), branchId, name: "3 \u0633\u0627\u0639\u0627\u062A \u0632\u0648\u062C\u064A", minutes: 180, price: 7500, match: { stationTypes: ["ps5"], tiers: ["regular"], modes: ["multi"] } }
+      { id: newId(), branchId, name: "3 \u0633\u0627\u0639\u0627\u062A 2 Hands", minutes: 180, price: 5e3, match: { stationTypes: ["ps5"], tiers: ["regular"], modes: ["single"] } },
+      { id: newId(), branchId, name: "3 \u0633\u0627\u0639\u0627\u062A 4 Hands", minutes: 180, price: 7500, match: { stationTypes: ["ps5"], tiers: ["regular"], modes: ["multi"] } }
     ]);
     const p = (name, category, price, trackStock = false, stockQty = 0, sortN = 0) => ({
       id: newId(),

@@ -22,6 +22,8 @@ export async function createHarness(startIso: string, overrides: Partial<Config>
     accessCode: null,
     owner: null,
     trustProxy: false,
+    pointsLinkKey: null,
+    pointsUrl: 'http://points.test',
     ...overrides,
   };
   const database = await openDatabase({ databaseUrl: null, dataDir: null });
@@ -60,6 +62,7 @@ export async function createHarness(startIso: string, overrides: Partial<Config>
 
   return {
     ctx,
+    app,
     api,
     tokens,
     published,
