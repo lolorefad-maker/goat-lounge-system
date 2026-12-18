@@ -76,7 +76,6 @@ export const en: Dict = {
     refundFull: 'More was paid than the bill: finish in the full checkout to refund the difference.',
     rewardWaiting: 'This number has a free hour: use it from the full checkout.', fullCheckout: 'Open the full checkout…', done: 'Paid — bill #{n}',
   },
-  openByUser: { title: 'Open devices per staff member', devices: 'devices', system: 'System' },
   pointsLink: { checkedIn: '⭐ Points customer {phone} checked in on {station}' },
   billWa: {
     send: 'Send the bill on WhatsApp', preparing: 'Preparing the bill…', title: '🧾 {shop} bill #{n}', device: '🎮 {name}', fromTo: 'from {from} to {to}',
@@ -257,7 +256,7 @@ export const en: Dict = {
     },
     auditEmpty: 'No activity yet',
   },
-  login: { title: 'Who is working now?', enterPin: 'Enter your PIN', wrongPin: 'Wrong PIN', locked: 'Too many attempts — wait a moment', switchUser: 'Switch user', branch: 'Branch', shopCode: 'Shop code', shopCodeHint: 'Enter the shop code once on this device', continue: 'Continue' },
+  login: { title: 'Who is working now?', openDevices: '{n} devices open', enterPin: 'Enter your PIN', wrongPin: 'Wrong PIN', locked: 'Too many attempts — wait a moment', switchUser: 'Switch user', branch: 'Branch', shopCode: 'Shop code', shopCodeHint: 'Enter the shop code once on this device', continue: 'Continue' },
   customers: {
     title: 'Customer numbers',
     hint: 'Every customer whose number is typed while they play is saved here by itself. You can also add a new number or fix a name.',

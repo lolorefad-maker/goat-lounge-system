@@ -5,11 +5,11 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
 import { DomainError, MINUTE } from '@lounge/core';
-import { and, desc, eq, inArray, isNull, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { z, ZodError } from 'zod';
 import type { AppContext } from './context';
-import { bills, branches, events, users } from './db/schema';
+import { bills, branches, events, sessions, users } from './db/schema';
 import { linkCheckin, linkStations } from './services/pointsLink';
 import {
   checkLockout,
@@ -201,11 +201,19 @@ export async function buildApp(ctx: AppContext) {
     const { branchId } = z.object({ branchId: z.uuid() }).parse(req.query);
     const [b] = await ctx.db.select({ orgId: branches.orgId }).from(branches).where(eq(branches.id, branchId));
     if (!b) throw notFound('branch');
-    return ctx.db
+    const staff = await ctx.db
       .select({ id: users.id, name: users.name, role: users.role })
       .from(users)
       .where(and(eq(users.orgId, b.orgId), eq(users.active, true), or(isNull(users.branchId), eq(users.branchId, branchId))))
       .orderBy(users.name);
+    // How many devices each person has playing right now (shown under their name on "who's working").
+    const open = await ctx.db
+      .select({ by: sessions.createdBy, n: sql<number>`count(*)::int` })
+      .from(sessions)
+      .where(and(eq(sessions.branchId, branchId), eq(sessions.status, 'running')))
+      .groupBy(sessions.createdBy);
+    const openOf = new Map(open.map((r) => [r.by, Number(r.n)]));
+    return staff.map((u) => ({ ...u, openDevices: openOf.get(u.id) ?? 0 }));
   });
 
   app.post('/api/auth/login', strict, async (req) => {

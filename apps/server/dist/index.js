@@ -622,7 +622,7 @@ function earnsReward(playedMs, afterMinutes) {
 }
 
 // src/app.ts
-import { and as and21, desc as desc5, eq as eq21, inArray as inArray15, isNull as isNull9, or as or4 } from "drizzle-orm";
+import { and as and21, desc as desc5, eq as eq21, inArray as inArray15, isNull as isNull9, or as or4, sql as sql8 } from "drizzle-orm";
 import Fastify from "fastify";
 import { z as z18, ZodError } from "zod";
 
@@ -4616,7 +4616,10 @@ async function buildApp(ctx2) {
     const { branchId } = z18.object({ branchId: z18.uuid() }).parse(req.query);
     const [b] = await ctx2.db.select({ orgId: branches.orgId }).from(branches).where(eq21(branches.id, branchId));
     if (!b) throw notFound("branch");
-    return ctx2.db.select({ id: users.id, name: users.name, role: users.role }).from(users).where(and21(eq21(users.orgId, b.orgId), eq21(users.active, true), or4(isNull9(users.branchId), eq21(users.branchId, branchId)))).orderBy(users.name);
+    const staff = await ctx2.db.select({ id: users.id, name: users.name, role: users.role }).from(users).where(and21(eq21(users.orgId, b.orgId), eq21(users.active, true), or4(isNull9(users.branchId), eq21(users.branchId, branchId)))).orderBy(users.name);
+    const open = await ctx2.db.select({ by: sessions.createdBy, n: sql8`count(*)::int` }).from(sessions).where(and21(eq21(sessions.branchId, branchId), eq21(sessions.status, "running"))).groupBy(sessions.createdBy);
+    const openOf = new Map(open.map((r) => [r.by, Number(r.n)]));
+    return staff.map((u) => ({ ...u, openDevices: openOf.get(u.id) ?? 0 }));
   });
   app2.post("/api/auth/login", strict, async (req) => {
     requireAccess(req);

@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { clsx } from 'clsx';
-import { ArrowRight, Globe, KeyRound, Moon, Sun } from 'lucide-react';
+import { ArrowRight, Gamepad2, Globe, KeyRound, Moon, Sun } from 'lucide-react';
 import { useState } from 'react';
 import { Navigate, useNavigate } from 'react-router';
 import { LogoMark, Wordmark } from '../../components/shell/Brand';
@@ -16,6 +16,8 @@ interface StaffCard {
   id: string;
   name: string;
   role: Role;
+  /** Devices this person has playing right now. */
+  openDevices?: number;
 }
 
 /** First meaningful letter: skip the Arabic article "ال" so "الكاشير" → "ك", not "ا". */
@@ -49,6 +51,8 @@ export function LoginPage() {
     queryKey: ['auth-staff', branchId],
     queryFn: () => get<StaffCard[]>(`/api/auth/staff?branchId=${branchId}`),
     enabled: !!branchId,
+    // The login screen has no live connection: keep each person's open-device count fresh.
+    refetchInterval: 15_000,
   });
 
   if (user) return <Navigate to="/floor" replace />;
@@ -147,6 +151,13 @@ export function LoginPage() {
                 <span className="flex flex-col items-center">
                   <span className="font-semibold">{s.name}</span>
                   <span className="text-xs text-muted">{tk('roles', s.role)}</span>
+                </span>
+                <span
+                  data-status={(s.openDevices ?? 0) > 0 ? 'active' : 'off'}
+                  className="st-soft flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold"
+                >
+                  <Gamepad2 className="size-3.5" aria-hidden />
+                  {t('login.openDevices', { n: s.openDevices ?? 0 })}
                 </span>
               </button>
             ))}

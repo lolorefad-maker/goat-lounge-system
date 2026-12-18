@@ -68,3 +68,18 @@ describe('fresh start with devices playing', () => {
     expect((await h.floor()).shift).toBeNull();
   });
 });
+
+describe('who is working: open devices under each name', () => {
+  it('counts the devices each person has playing, 0 for someone with none', async () => {
+    const list = async () => (await h.api('GET', `/api/auth/staff?branchId=${h.branchId}`)).json as Json[];
+    const of = async (role: string) => (await list()).find((u) => u.role === role).openDevices;
+    const base = await of('cashier');
+    const a = await start('PS-04');
+    const b = await start('PS-05');
+    expect(await of('cashier')).toBe(base + 2);
+    expect(await of('waiter')).toBe(0);
+    await h.api('POST', `/api/sessions/${a.json.id}/action`, { type: 'end' }, h.tokens.cashier);
+    expect(await of('cashier')).toBe(base + 1);
+    expect(b.status).toBe(200);
+  });
+});

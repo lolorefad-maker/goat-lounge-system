@@ -15,7 +15,6 @@ import { useNow } from '../../lib/clock';
 import { useFmt } from '../../lib/format';
 import { rateNow, sessionBill, stationViews, useBillingContext, type StationView } from '../../lib/live';
 import { useFloor } from '../../lib/queries';
-import { OpenByUser } from './OpenByUser';
 import type { FloorSession } from '../../lib/types';
 import { CheckoutDialog } from '../checkout/CheckoutDialog';
 import { NewReservation, ReservationDetails } from '../reservations/ReservationsPage';
@@ -410,9 +409,6 @@ export function FloorPage() {
           {can.settings(role) && floor.data && <QuickDiscountButton floor={floor.data} ctx={ctx} now={now} />}
         </div>
       </div>
-
-      {/* How many devices each staff member has open right now. */}
-      {role === 'owner' && floor.data && <OpenByUser floor={floor.data} />}
 
       {/* Stations: Google Sheet View vs Cards by Zone */}
       {viewMode === 'sheet' ? (
