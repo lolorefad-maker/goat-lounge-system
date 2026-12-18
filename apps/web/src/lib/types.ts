@@ -24,6 +24,8 @@ export interface FloorSession {
   label: string | null;
   /** The number registered for this session, if any. */
   customer: { id: string; name: string; phone: string } | null;
+  /** The staff member who opened the device. */
+  openedBy?: { id: string; name: string } | null;
   reservationId: string | null;
   startedAt: number;
   endedAt: number | null;

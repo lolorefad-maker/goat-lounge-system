@@ -76,6 +76,7 @@ export const en: Dict = {
     refundFull: 'More was paid than the bill: finish in the full checkout to refund the difference.',
     rewardWaiting: 'This number has a free hour: use it from the full checkout.', fullCheckout: 'Open the full checkout…', done: 'Paid — bill #{n}',
   },
+  openByUser: { title: 'Open devices per staff member', devices: 'devices', system: 'System' },
   pointsLink: { checkedIn: '⭐ Points customer {phone} checked in on {station}' },
   billWa: {
     send: 'Send the bill on WhatsApp', preparing: 'Preparing the bill…', title: '🧾 {shop} bill #{n}', device: '🎮 {name}', fromTo: 'from {from} to {to}',

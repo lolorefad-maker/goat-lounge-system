@@ -278,6 +278,7 @@ export const ar = {
     fullCheckout: 'فتح شاشة المحاسبة الكاملة…',
     done: 'تم الدفع — فاتورة #{n}',
   },
+  openByUser: { title: 'الأجهزة المفتوحة لكل موظف', devices: 'أجهزة', system: 'النظام' },
   pointsLink: { checkedIn: '⭐ زبون نقاط دخل: {phone} على {station}' },
   billWa: {
     send: 'ابعث الفاتورة على واتساب',

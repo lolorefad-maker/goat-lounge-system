@@ -3553,6 +3553,9 @@ async function floorSnapshot(q, branchId, now) {
   const custIds = [...new Set(live.map((s) => s.customerId).filter((x) => !!x))];
   const custRows = custIds.length ? await q.select({ id: customers.id, name: customers.name, phone: customers.phone }).from(customers).where(inArray10(customers.id, custIds)) : [];
   const custOf = new Map(custRows.map((c) => [c.id, c]));
+  const openerIds = [...new Set(live.map((s) => s.createdBy).filter((x) => !!x))];
+  const openerRows = openerIds.length ? await q.select({ id: users.id, name: users.name }).from(users).where(inArray10(users.id, openerIds)) : [];
+  const openerOf = new Map(openerRows.map((u) => [u.id, u.name]));
   const resIds = live.map((s) => s.reservationId).filter((x) => !!x);
   const paidRows = ids.length ? await q.select({ sessionId: payments.sessionId, method: payments.method, amount: payments.amount, billId: payments.billId }).from(payments).where(and14(eq14(payments.branchId, branchId), inArray10(payments.sessionId, ids))) : [];
   const depositRows = resIds.length ? await q.select({ reservationId: payments.reservationId, method: payments.method, amount: payments.amount, billId: payments.billId }).from(payments).where(and14(inArray10(payments.reservationId, resIds), eq14(payments.kind, "deposit"))) : [];
@@ -3614,6 +3617,8 @@ async function floorSnapshot(q, branchId, now) {
         label: s.label,
         /** The number registered for this session (it earns a free hour after a long session). */
         customer: s.customerId && custOf.get(s.customerId)?.phone ? { id: s.customerId, name: custOf.get(s.customerId).name, phone: custOf.get(s.customerId).phone } : null,
+        /** The staff member who opened it (null for one opened by the system). */
+        openedBy: s.createdBy && openerOf.has(s.createdBy) ? { id: s.createdBy, name: openerOf.get(s.createdBy) } : null,
         reservationId: s.reservationId,
         startedAt: s.startedAt.getTime(),
         endedAt: s.endedAt?.getTime() ?? null,
