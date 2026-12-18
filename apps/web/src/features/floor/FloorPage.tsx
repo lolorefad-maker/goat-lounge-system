@@ -412,7 +412,7 @@ export function FloorPage() {
       </div>
 
       {/* How many devices each staff member has open right now. */}
-      {floor.data && <OpenByUser floor={floor.data} />}
+      {role === 'owner' && floor.data && <OpenByUser floor={floor.data} />}
 
       {/* Stations: Google Sheet View vs Cards by Zone */}
       {viewMode === 'sheet' ? (
