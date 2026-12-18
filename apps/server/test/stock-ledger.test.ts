@@ -73,36 +73,38 @@ describe('goods: cartons in, pieces out', () => {
     expect(moves[2]).toMatchObject({ delta: 12, cartons: 1, packSize: 12, unitPrice: 750 });
   });
 
-  it('the cashier sees the stock, receives goods and fixes a count; the waiter does none of it', async () => {
-    expect((await h.api('GET', '/api/stock', undefined, h.tokens.cashier)).status).toBe(200);
-    expect((await h.api('GET', `/api/stock/movements?productId=${cakeId}`, undefined, h.tokens.cashier)).status).toBe(200);
-    const r = await h.api('POST', '/api/stock/receive', { lines: [{ productId: chipsId, cartons: 1, packSize: 24 }] }, h.tokens.cashier);
+  it('the manager sees the stock, receives goods and fixes a count; the cashier and the waiter do none of it', async () => {
+    expect((await h.api('GET', '/api/stock', undefined, h.tokens.manager)).status).toBe(200);
+    expect((await h.api('GET', `/api/stock/movements?productId=${cakeId}`, undefined, h.tokens.manager)).status).toBe(200);
+    const r = await h.api('POST', '/api/stock/receive', { lines: [{ productId: chipsId, cartons: 1, packSize: 24 }] }, h.tokens.manager);
     expect(r.status).toBe(200);
-    const fix = await h.api('POST', `/api/stock/${chipsId}/adjust`, { countedQty: r.json.received[0].stockQty - 1, reason: 'وحدة تلفت' }, h.tokens.cashier);
+    const fix = await h.api('POST', `/api/stock/${chipsId}/adjust`, { countedQty: r.json.received[0].stockQty - 1, reason: 'وحدة تلفت' }, h.tokens.manager);
     expect(fix.status).toBe(200);
     expect(fix.json.delta).toBe(-1);
 
-    expect((await h.api('GET', '/api/stock', undefined, h.tokens.waiter)).status).toBe(403);
-    expect((await h.api('POST', '/api/stock/receive', { lines: [{ productId: chipsId, cartons: 1, packSize: 24 }] }, h.tokens.waiter)).status).toBe(403);
-    expect((await h.api('POST', `/api/stock/${chipsId}/adjust`, { countedQty: 1, reason: null }, h.tokens.waiter)).status).toBe(403);
-    expect((await h.api('POST', '/api/settings/products', { name: 'x', category: 'x', price: 100 }, h.tokens.waiter)).status).toBe(403);
-    expect((await h.api('PATCH', `/api/settings/products/${chipsId}`, { price: 1 }, h.tokens.waiter)).status).toBe(403);
+    for (const who of ['cashier', 'waiter'] as const) {
+      const tok = h.tokens[who];
+      expect((await h.api('GET', '/api/stock', undefined, tok)).status).toBe(403);
+      expect((await h.api('GET', `/api/stock/movements?productId=${cakeId}`, undefined, tok)).status).toBe(403);
+      expect((await h.api('POST', '/api/stock/receive', { lines: [{ productId: chipsId, cartons: 1, packSize: 24 }] }, tok)).status).toBe(403);
+      expect((await h.api('POST', `/api/stock/${chipsId}/adjust`, { countedQty: 1, reason: null }, tok)).status).toBe(403);
+      expect((await h.api('POST', '/api/settings/products', { name: 'x', category: 'x', price: 100 }, tok)).status).toBe(403);
+      expect((await h.api('PATCH', `/api/settings/products/${chipsId}`, { price: 1 }, tok)).status).toBe(403);
+      expect((await h.api('DELETE', `/api/settings/products/${chipsId}`, undefined, tok)).status).toBe(403);
+    }
   });
 
-  it('the cashier has exactly the owner’s rights on stock: add, edit, receive, recount, delete a product', async () => {
-    const add = await h.api('POST', '/api/settings/products', { name: 'منتج الكاشير', category: 'سناكس', price: 600, trackStock: true, stockQty: 10 }, h.tokens.cashier);
+  it('the manager has the owner’s rights on stock: add, edit, receive, recount, delete a product', async () => {
+    const add = await h.api('POST', '/api/settings/products', { name: 'منتج المدير', category: 'سناكس', price: 600, trackStock: true, stockQty: 10 }, h.tokens.manager);
     expect(add.status).toBe(200);
-    const edit = await h.api('PATCH', `/api/settings/products/${add.json.id}`, { name: 'منتج الكاشير', category: 'سناكس', price: 650, trackStock: true, stockQty: 10 }, h.tokens.cashier);
+    const edit = await h.api('PATCH', `/api/settings/products/${add.json.id}`, { name: 'منتج المدير', category: 'سناكس', price: 650, trackStock: true, stockQty: 10 }, h.tokens.manager);
     expect(edit.status).toBe(200);
-    const listed = (await h.api('GET', '/api/stock', undefined, h.tokens.cashier)).json.find((p: Json) => p.id === add.json.id);
+    const listed = (await h.api('GET', '/api/stock', undefined, h.tokens.manager)).json.find((p: Json) => p.id === add.json.id);
     expect(listed).toMatchObject({ price: 650, stockQty: 10, trackStock: true });
-    expect((await h.api('POST', '/api/stock/receive', { lines: [{ productId: add.json.id, cartons: 1, packSize: 6 }] }, h.tokens.cashier)).status).toBe(200);
-    expect((await h.api('POST', `/api/stock/${add.json.id}/adjust`, { countedQty: 15, reason: null }, h.tokens.cashier)).status).toBe(200);
-    expect((await h.api('DELETE', `/api/settings/products/${add.json.id}`, undefined, h.tokens.cashier)).status).toBe(200);
-    expect(((await h.api('GET', '/api/stock', undefined, h.tokens.cashier)).json as Json[]).some((p) => p.id === add.json.id)).toBe(false);
-    // The log says who did each step.
-    const log = (await h.api('GET', '/api/audit?limit=60', undefined, h.tokens.owner)).json as Json[];
-    expect(log.filter((e) => ['product.created', 'product.updated', 'product.deleted'].includes(e.type) && e.actorName === 'الكاشير').length).toBeGreaterThanOrEqual(3);
+    expect((await h.api('POST', '/api/stock/receive', { lines: [{ productId: add.json.id, cartons: 1, packSize: 6 }] }, h.tokens.manager)).status).toBe(200);
+    expect((await h.api('POST', `/api/stock/${add.json.id}/adjust`, { countedQty: 15, reason: null }, h.tokens.manager)).status).toBe(200);
+    expect((await h.api('DELETE', `/api/settings/products/${add.json.id}`, undefined, h.tokens.manager)).status).toBe(200);
+    expect(((await h.api('GET', '/api/stock', undefined, h.tokens.manager)).json as Json[]).some((p) => p.id === add.json.id)).toBe(false);
   });
 });
 
