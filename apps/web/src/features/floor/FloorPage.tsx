@@ -407,10 +407,12 @@ export function FloorPage() {
           </Link>
           {can.stock(role) && <StockButton />}
           {can.checkout(role) && <RewardsLink />}
-          {floor.data && <OpenByUser floor={floor.data} />}
           {can.settings(role) && floor.data && <QuickDiscountButton floor={floor.data} ctx={ctx} now={now} />}
         </div>
       </div>
+
+      {/* How many devices each staff member has open right now. */}
+      {floor.data && <OpenByUser floor={floor.data} />}
 
       {/* Stations: Google Sheet View vs Cards by Zone */}
       {viewMode === 'sheet' ? (
