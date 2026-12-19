@@ -102,7 +102,7 @@ export function EndDayDialog({ report, onClose, onPrintDay }: { report: DayRepor
         <section className="rounded-card border border-line p-4">
           <div className="text-sm text-muted">{t('ledger.dayIncome')}</div>
           {/* What gets saved: paid bills plus what the stations still open earned up to now. */}
-          <Money value={report.revenue.total + report.openSessions.runningValue} currency className="mt-1 text-4xl font-bold tracking-tight" />
+          <Money value={report.revenue.total} currency className="mt-1 text-4xl font-bold tracking-tight" />
           {report.openSessions.runningValue > 0 && (
             <div className="mt-1 text-xs text-muted">{t('endDay.openShare', { amount: f.money(report.openSessions.runningValue) })}</div>
           )}
