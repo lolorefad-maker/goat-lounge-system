@@ -1314,10 +1314,14 @@ async function openShift(q, branchId) {
   const [s] = await q.select().from(shifts).where(and(eq(shifts.branchId, branchId), eq(shifts.status, "open")));
   return s ?? null;
 }
-async function requireOpenShift(q, branchId) {
+async function requireOpenShift(q, branchId, userId = null, now = Date.now()) {
   const s = await openShift(q, branchId);
-  if (!s) throw new DomainError("no_open_shift", "Open a shift before taking payments");
-  return s;
+  if (s) return s;
+  const branch = await getBranch(q, branchId);
+  const day = await currentDay(q, branch, now);
+  const [row] = await q.insert(shifts).values({ id: newId(), branchId, userId: userId ?? SYSTEM_ID, businessDay: day, status: "open", openedAt: new Date(now), openingFloat: 0 }).returning();
+  if (!row) throw new DomainError("no_open_shift", "Could not open the drawer");
+  return row;
 }
 async function sessionPaidByMethod(q, s) {
   const conds = [eq(payments.sessionId, s.id)];
@@ -2340,11 +2344,9 @@ async function resetLedger(ctx2, actor, raw) {
 }
 async function closeDay(ctx2, actor, raw) {
   const input = closeDayInput.parse(raw ?? {});
-  const shiftOpen = !!await openShift(ctx2.db, actor.branchId);
-  if (shiftOpen && !input.shift) {
-    throw new DomainError("shift_open", "Count the cash drawer (close the shift) before closing the day");
-  }
-  return closeAndRoll(ctx2, actor, { auto: false, counts: input.counts, shift: shiftOpen ? input.shift : null });
+  const open = await openShift(ctx2.db, actor.branchId);
+  const shift = open ? input.shift ?? { countedCash: (await shiftSummary(ctx2.db, open.id)).expectedCash } : null;
+  return closeAndRoll(ctx2, actor, { auto: false, counts: input.counts, shift });
 }
 async function autoRollover(ctx2, branchId) {
   const branch = await getBranch(ctx2.db, branchId);
@@ -2613,7 +2615,7 @@ async function startSession(ctx2, actor, raw) {
       await record({ type: "reservation.checked_in", entity: "reservation", entityId: reservation.id, payload: { sessionId: id } });
     }
     if (input.prepaid) {
-      const shift = await requireOpenShift(tx, branch.id);
+      const shift = await requireOpenShift(tx, branch.id, actor.id, now);
       await tx.insert(payments).values({
         id: newId(),
         branchId: branch.id,
@@ -2760,7 +2762,7 @@ async function addSessionPayment(ctx2, actor, id, raw) {
     const branch = await getBranch(tx, actor.branchId);
     const s = await getSession(tx, branch.id, id);
     if (s.status !== "running" && s.status !== "ended") throw new DomainError("session_closed", "Session is already closed");
-    const shift = await requireOpenShift(tx, branch.id);
+    const shift = await requireOpenShift(tx, branch.id, actor.id, now);
     await tx.insert(payments).values({
       id: newId(),
       branchId: branch.id,
@@ -2915,7 +2917,7 @@ async function finalize(tx, record, ctx2, actor, branch, args) {
     refund > 0 ? `refund ${refund}` : `discount ${pct.toFixed(1)}%`
   );
   validatePayments(totals.due, args.payments);
-  const shift = args.payments.length > 0 ? await requireOpenShift(tx, branch.id) : await openShift(tx, branch.id);
+  const shift = args.payments.length > 0 ? await requireOpenShift(tx, branch.id, actor.id, now) : await openShift(tx, branch.id);
   const day = await currentDay(tx, branch, now);
   const [seq] = await tx.update(branches).set({ billSeq: sql4`${branches.billSeq} + 1` }).where(eq12(branches.id, branch.id)).returning({ number: branches.billSeq });
   const billId = newId();
@@ -3093,7 +3095,7 @@ async function counterSale(ctx2, actor, raw) {
   return mutate(ctx2, actor, async (tx, record) => {
     const now = ctx2.clock.now();
     const branch = await getBranch(tx, actor.branchId);
-    if (input.payments.length > 0) await requireOpenShift(tx, branch.id);
+    if (input.payments.length > 0) await requireOpenShift(tx, branch.id, actor.id, now);
     const order = await insertOrder(tx, record, branch, actor, { sessionId: null, label: input.label ?? null, items: input.items }, now);
     const items = await tx.select({ id: orderItems.id, orderId: orderItems.orderId, name: orderItems.name, unitPrice: orderItems.unitPrice, qty: orderItems.qty, voided: orderItems.voided }).from(orderItems).where(eq12(orderItems.orderId, order.id));
     const result = await finalize(tx, record, ctx2, actor, branch, {
@@ -4337,7 +4339,7 @@ async function createReservation(ctx2, actor, raw) {
       createdBy: actor.id
     });
     if (input.deposit) {
-      const shift = await requireOpenShift(tx, branch.id);
+      const shift = await requireOpenShift(tx, branch.id, actor.id, now);
       await tx.insert(payments).values({
         id: newId(),
         branchId: branch.id,
@@ -4361,7 +4363,7 @@ async function createReservation(ctx2, actor, raw) {
 }
 async function refundDeposit(tx, branch, actor, r, amount, method, now) {
   if (amount <= 0) return;
-  const shift = await requireOpenShift(tx, branch.id);
+  const shift = await requireOpenShift(tx, branch.id, actor.id, now);
   await tx.insert(payments).values({
     id: newId(),
     branchId: branch.id,
@@ -4464,7 +4466,7 @@ var withdrawalInput = z17.object({
 async function createWithdrawal(ctx2, actor, raw) {
   const input = withdrawalInput.parse(raw);
   return mutate(ctx2, actor, async (tx, record) => {
-    const shift = await requireOpenShift(tx, actor.branchId);
+    const shift = await requireOpenShift(tx, actor.branchId, actor.id, ctx2.clock.now());
     const summary = await shiftSummary(tx, shift.id);
     if (input.amount > summary.expectedCash) {
       throw new DomainError("withdrawal_too_large", "The drawer does not hold that much", { expectedCash: summary.expectedCash });
@@ -4487,7 +4489,7 @@ var voidWithdrawalInput = z17.object({ reason: z17.string().trim().max(200).null
 async function voidWithdrawal(ctx2, actor, id, raw) {
   const input = voidWithdrawalInput.parse(raw ?? {});
   return mutate(ctx2, actor, async (tx, record) => {
-    const open = await requireOpenShift(tx, actor.branchId);
+    const open = await requireOpenShift(tx, actor.branchId, actor.id, ctx2.clock.now());
     const [w] = await tx.select().from(cashWithdrawals).where(and20(eq20(cashWithdrawals.id, id), eq20(cashWithdrawals.branchId, actor.branchId)));
     if (!w) throw notFound("withdrawal");
     if (w.status === "void") throw new DomainError("withdrawal_void", "This withdrawal was already cancelled");

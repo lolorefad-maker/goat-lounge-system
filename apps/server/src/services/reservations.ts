@@ -98,7 +98,7 @@ export async function createReservation(ctx: AppContext, actor: Actor, raw: unkn
     });
 
     if (input.deposit) {
-      const shift = await requireOpenShift(tx, branch.id);
+      const shift = await requireOpenShift(tx, branch.id, actor.id, now);
       await tx.insert(payments).values({
         id: newId(),
         branchId: branch.id,
@@ -132,7 +132,7 @@ async function refundDeposit(
   now: number,
 ) {
   if (amount <= 0) return;
-  const shift = await requireOpenShift(tx, branch.id);
+  const shift = await requireOpenShift(tx, branch.id, actor.id, now);
   await tx.insert(payments).values({
     id: newId(),
     branchId: branch.id,

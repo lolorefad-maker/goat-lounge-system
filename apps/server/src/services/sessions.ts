@@ -168,7 +168,7 @@ export async function startSession(ctx: AppContext, actor: Actor, raw: unknown) 
     }
 
     if (input.prepaid) {
-      const shift = await requireOpenShift(tx, branch.id);
+      const shift = await requireOpenShift(tx, branch.id, actor.id, now);
       await tx.insert(payments).values({
         id: newId(),
         branchId: branch.id,
@@ -340,7 +340,7 @@ export async function addSessionPayment(ctx: AppContext, actor: Actor, id: strin
     const branch = await getBranch(tx, actor.branchId);
     const s = await getSession(tx, branch.id, id);
     if (s.status !== 'running' && s.status !== 'ended') throw new DomainError('session_closed', 'Session is already closed');
-    const shift = await requireOpenShift(tx, branch.id);
+    const shift = await requireOpenShift(tx, branch.id, actor.id, now);
     await tx.insert(payments).values({
       id: newId(),
       branchId: branch.id,

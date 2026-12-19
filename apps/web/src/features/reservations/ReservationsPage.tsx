@@ -334,7 +334,7 @@ export function NewReservation({
             <Segmented value={mode} onChange={setMode} options={station.modes.map((m) => ({ value: m, label: tk('modes', m) }))} />
           </Field>
         )}
-        <Field label={t('reservations.deposit')} htmlFor="r-deposit" hint={!floor.shift && deposit ? t('shift.noneHint') : undefined}>
+        <Field label={t('reservations.deposit')} htmlFor="r-deposit">
           <Input id="r-deposit" inputMode="decimal" className="num" value={deposit} onChange={(e) => setDeposit(e.target.value)} placeholder={t('reservations.depositNone')} />
         </Field>
         {deposit && (

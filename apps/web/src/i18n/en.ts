@@ -140,7 +140,7 @@ export const en: Dict = {
   },
   endDay: {
     button: 'End the day', title: 'End {day}',
-    hint: "Check the day's income and count the cash. Once confirmed, the day's report is saved and a new day starts at zero.",
+    hint: "Check the day's income. Once confirmed, the day's report is saved and a new day starts at zero.",
     unpaid: '{n} stations ended but not paid', openShare: '{amount} of it on stations still open — their share so far', unpaidHint: 'Best to collect before ending. Their value counts for this day; the money for the shift that takes it.',
     running: '{n} stations still playing', runningHint: 'They keep playing. What they played until now counts for this day, the rest for the new day when paid.',
     goFloor: 'Go to the floor', cash: 'Count the cash drawer', cashHint: 'The drawer should hold', stock: 'Count stock (optional)',

@@ -35,7 +35,6 @@ import { useStockWarnings } from '../../features/cafe/products';
 import { Num } from '../ui/primitives';
 import { Backdrop } from './Backdrop';
 import { LogoMark } from './Brand';
-import { ShiftPill } from './ShiftPill';
 import { SoundToggle } from './SoundToggle';
 
 interface NavItem {
@@ -139,7 +138,6 @@ export function AppShell() {
               <span className="hidden md:inline">البطولات</span>
             </a>
           </div>
-          <ShiftPill />
           <SoundToggle />
           <ConnectionDot status={conn} />
           <HeaderClock />

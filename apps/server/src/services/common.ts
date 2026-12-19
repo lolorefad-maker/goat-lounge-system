@@ -22,7 +22,7 @@ import {
   stations,
   users,
 } from '../db/schema';
-import { isManager, verifyPin, type Actor } from '../lib/auth';
+import { isManager, SYSTEM_ID, verifyPin, type Actor } from '../lib/auth';
 import { notFound } from '../lib/errors';
 import { newId } from '../lib/ids';
 
@@ -115,11 +115,21 @@ export async function openShift(q: Q, branchId: string) {
   return s ?? null;
 }
 
-/** Money can only move while a cash-drawer shift is open — that is what makes the drawer auditable. */
-export async function requireOpenShift(q: Q, branchId: string) {
+/**
+ * The shop has no shift screen: money is tied to a drawer that opens by itself with the first
+ * money of the day (from zero), and closes when the day is ended from the ledger.
+ */
+export async function requireOpenShift(q: Q, branchId: string, userId: string | null = null, now: number = Date.now()) {
   const s = await openShift(q, branchId);
-  if (!s) throw new DomainError('no_open_shift', 'Open a shift before taking payments');
-  return s;
+  if (s) return s;
+  const branch = await getBranch(q, branchId);
+  const day = await currentDay(q, branch, now);
+  const [row] = await q
+    .insert(shifts)
+    .values({ id: newId(), branchId, userId: userId ?? SYSTEM_ID, businessDay: day, status: 'open', openedAt: new Date(now), openingFloat: 0 })
+    .returning();
+  if (!row) throw new DomainError('no_open_shift', 'Could not open the drawer');
+  return row;
 }
 
 /** Money already received toward a session (prepaid, payments during play, reservation deposit), by method. */

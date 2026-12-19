@@ -134,7 +134,7 @@ async function finalize(
   );
 
   validatePayments(totals.due, args.payments);
-  const shift = args.payments.length > 0 ? await requireOpenShift(tx, branch.id) : await openShift(tx, branch.id);
+  const shift = args.payments.length > 0 ? await requireOpenShift(tx, branch.id, actor.id, now) : await openShift(tx, branch.id);
   const day = await currentDay(tx, branch, now);
 
   const [seq] = await tx
@@ -391,7 +391,7 @@ export async function counterSale(ctx: AppContext, actor: Actor, raw: unknown) {
     const now = ctx.clock.now();
     const branch = await getBranch(tx, actor.branchId);
     // Before touching the stock: no drawer, no sale.
-    if (input.payments.length > 0) await requireOpenShift(tx, branch.id);
+    if (input.payments.length > 0) await requireOpenShift(tx, branch.id, actor.id, now);
     const order = await insertOrder(tx, record, branch, actor, { sessionId: null, label: input.label ?? null, items: input.items }, now);
     const items: ItemLine[] = await tx
       .select({ id: orderItems.id, orderId: orderItems.orderId, name: orderItems.name, unitPrice: orderItems.unitPrice, qty: orderItems.qty, voided: orderItems.voided })

@@ -49,7 +49,7 @@ export function CafePage() {
 
       {/* Tablet / computer: the order stays beside the items. */}
       <Card className="hidden w-96 shrink-0 p-4 lg:sticky lg:top-4 lg:block">
-        <OrderPanel cart={cart} products={list} total={total} shiftOpen={!!floor.data.shift} />
+        <OrderPanel cart={cart} products={list} total={total} shiftOpen />
       </Card>
 
       {/* Phone: a bar above the tabs with the total; it opens the order to pay. */}
@@ -62,7 +62,7 @@ export function CafePage() {
       )}
       {cart.count > 0 && <div className="h-20 lg:hidden" aria-hidden />}
       <Modal open={phoneOpen && cart.count > 0} onOpenChange={setPhoneOpen} title={t('cafe.order')} size="sm">
-        <OrderPanel cart={cart} products={list} total={total} shiftOpen={!!floor.data.shift} onSold={() => setPhoneOpen(false)} />
+        <OrderPanel cart={cart} products={list} total={total} shiftOpen onSold={() => setPhoneOpen(false)} />
       </Modal>
     </div>
   );
@@ -138,7 +138,6 @@ function OrderPanel({ cart, products, total, shiftOpen, onSold }: { cart: Cart; 
             </div>
           )}
           {change != null && change < 0 && <p className="text-sm text-danger">{t('checkout.insufficient')}</p>}
-          {!shiftOpen && <p className="text-sm text-st-ending">{t('shift.noneHint')}</p>}
           <Button variant="primary" size="xl" block loading={busy} disabled={!shiftOpen || (change != null && change < 0)} onClick={sell}>
             {t('cafe.sell')} · {f.money(total)}
           </Button>

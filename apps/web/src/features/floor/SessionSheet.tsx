@@ -265,7 +265,7 @@ export function SessionSheet({
             </div>
             {can.checkout(role) && (
               <div className="border-t border-line px-4 py-3">
-                <Button block icon={<Wallet className="size-4" />} onClick={() => setPayOpen(true)} disabled={!floor.shift} title={!floor.shift ? t('shift.noneHint') : undefined}>
+                <Button block icon={<Wallet className="size-4" />} onClick={() => setPayOpen(true)}>
                   {t('pay.receive')}
                 </Button>
               </div>

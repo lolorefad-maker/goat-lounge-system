@@ -400,11 +400,10 @@ export async function resetLedger(ctx: AppContext, actor: Actor, raw: unknown) {
  */
 export async function closeDay(ctx: AppContext, actor: Actor, raw: unknown) {
   const input = closeDayInput.parse(raw ?? {});
-  const shiftOpen = !!(await openShift(ctx.db, actor.branchId));
-  if (shiftOpen && !input.shift) {
-    throw new DomainError('shift_open', 'Count the cash drawer (close the shift) before closing the day');
-  }
-  return closeAndRoll(ctx, actor, { auto: false, counts: input.counts, shift: shiftOpen ? input.shift : null });
+  const open = await openShift(ctx.db, actor.branchId);
+  // No shift screen: ending the day closes the drawer by itself at what it should hold (no count asked).
+  const shift = open ? (input.shift ?? { countedCash: (await shiftSummary(ctx.db, open.id))!.expectedCash }) : null;
+  return closeAndRoll(ctx, actor, { auto: false, counts: input.counts, shift });
 }
 
 /**

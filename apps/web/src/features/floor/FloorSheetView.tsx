@@ -219,23 +219,8 @@ export function FloorSheetView({
           </div>
         </div>
 
-        {/* Quick filters, Shift info & Reports */}
+        {/* Quick filters & Reports */}
         <div className="flex flex-wrap items-center gap-2">
-          {/* Shift status pill */}
-          {floor.shift ? (
-            <div className="flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs text-emerald-700 dark:text-emerald-400">
-              <Wallet className="size-3.5" />
-              <span className="font-semibold">الوردية: {floor.shift.userName}</span>
-              <span>· بالدرج:</span>
-              <Money value={floor.shift.expectedCash} className="font-bold font-mono" />
-            </div>
-          ) : (
-            <div className="flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-3 py-1 text-xs font-semibold text-amber-700 dark:text-amber-400">
-              <Wallet className="size-3.5" />
-              <span>الوردية مغلقة</span>
-            </div>
-          )}
-
           {/* Direct Link to Reports (الجرد) */}
           <Link
             to="/reports"
@@ -799,7 +784,7 @@ export function FloorSheetView({
           sessionId={settle.sessionId}
           stationName={settle.stationName}
           initialMethod={settle.method}
-          hasOpenShift={!!floor.shift}
+          hasOpenShift
           onClose={() => setSettle(null)}
           onFullCheckout={() => {
             const sid = settle.sessionId;

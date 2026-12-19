@@ -21,7 +21,7 @@ export const withdrawalInput = z.object({
 export async function createWithdrawal(ctx: AppContext, actor: Actor, raw: unknown) {
   const input = withdrawalInput.parse(raw);
   return mutate(ctx, actor, async (tx, record) => {
-    const shift = await requireOpenShift(tx, actor.branchId);
+    const shift = await requireOpenShift(tx, actor.branchId, actor.id, ctx.clock.now());
     const summary = (await shiftSummary(tx, shift.id))!;
     if (input.amount > summary.expectedCash) {
       throw new DomainError('withdrawal_too_large', 'The drawer does not hold that much', { expectedCash: summary.expectedCash });
@@ -47,7 +47,7 @@ export const voidWithdrawalInput = z.object({ reason: z.string().trim().max(200)
 export async function voidWithdrawal(ctx: AppContext, actor: Actor, id: string, raw: unknown) {
   const input = voidWithdrawalInput.parse(raw ?? {});
   return mutate(ctx, actor, async (tx, record) => {
-    const open = await requireOpenShift(tx, actor.branchId);
+    const open = await requireOpenShift(tx, actor.branchId, actor.id, ctx.clock.now());
     const [w] = await tx.select().from(cashWithdrawals).where(and(eq(cashWithdrawals.id, id), eq(cashWithdrawals.branchId, actor.branchId)));
     if (!w) throw notFound('withdrawal');
     if (w.status === 'void') throw new DomainError('withdrawal_void', 'This withdrawal was already cancelled');

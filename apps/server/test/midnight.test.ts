@@ -175,14 +175,17 @@ describe('cafeteria', () => {
     expect(rows.some((r) => r.total === pepsi.price && r.paidByMethod?.cash === pepsi.price)).toBe(true);
   });
 
-  it('no drawer, no sale (and nothing leaves the stock)', async () => {
+  it('with the drawer closed, a sale opens a new one from zero (no shift screen)', async () => {
     const shift = (await h.api('GET', '/api/shifts/current', undefined, h.tokens.cashier)).json.shift;
     await h.api('POST', '/api/shifts/close', { countedCash: shift.expectedCash }, h.tokens.cashier);
     const chips = (await h.api('GET', '/api/stock', undefined, h.tokens.manager)).json.find((p: Json) => p.trackStock && p.stockQty > 0);
     const r = await h.api('POST', '/api/counter/sale', { items: [{ productId: chips.id, qty: 1 }], payments: [{ method: 'cash', amount: chips.price }] }, h.tokens.cashier);
-    expect(r.json.code).toBe('no_open_shift');
+    expect(r.status).toBe(200);
     const after = (await h.api('GET', '/api/stock', undefined, h.tokens.manager)).json.find((p: Json) => p.id === chips.id);
-    expect(after.stockQty).toBe(chips.stockQty);
+    expect(after.stockQty).toBe(chips.stockQty - 1);
+    const fresh = (await h.api('GET', '/api/shifts/current', undefined, h.tokens.cashier)).json.shift;
+    expect(fresh.expectedCash).toBe(chips.price);
+    await h.api('POST', '/api/shifts/close', { countedCash: fresh.expectedCash }, h.tokens.cashier);
   });
 });
 

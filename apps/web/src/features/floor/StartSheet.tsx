@@ -108,7 +108,8 @@ export function StartSheet({
   const plannedMinutes = kind === 'fixed' ? minutes : kind === 'package' ? (selectedPkg?.minutes ?? null) : null;
   const endsAt = plannedMinutes ? now + plannedMinutes * 60_000 : null;
   const reservedByOther = holding && reservation && !override;
-  const noShift = !floor.shift;
+  // No shift screen: money can always be taken (the drawer opens by itself).
+  const noShift = false;
   // Typed amount wins; for fixed time / packages the estimate is the default.
   const paidMinor = paidInput !== '' ? parseMoney(paidInput, f.decimals) : kind !== 'open' ? estimate : null;
   const prepaidValid = !prepaid || (paidMinor != null && paidMinor > 0);

@@ -97,15 +97,7 @@ describe('auth & permissions', () => {
 describe('a full evening', () => {
   let sessionA = '';
 
-  it('refuses money without an open shift, then opens one', async () => {
-    const r = await api(
-      'POST',
-      '/api/sessions',
-      { stationId: station('PS-02').id, mode: 'single', kind: 'fixed', plannedMinutes: 60, prepaid: { amount: 2000, method: 'cash' } },
-      tokens.cashier,
-    );
-    expect(r.status).toBe(409);
-    expect(r.json.code).toBe('no_open_shift');
+  it('opens the drawer with a float (no shift screen: money works without it too)', async () => {
     expect((await api('POST', '/api/shifts/open', { openingFloat: 20000 }, tokens.cashier)).status).toBe(200);
   });
 
@@ -239,9 +231,6 @@ describe('end of day', () => {
     const shift = (await api('GET', '/api/shifts/current', undefined, tokens.cashier)).json.shift;
     // float 20.000 + 7.600 + 2.000 prepaid − 1.000 refund + 1.000 discounted bill + 2.000 deposit − 1.000 deposit refund
     expect(shift.expectedCash).toBe(20000 + 7600 + 2000 - 1000 + 1000 + 2000 - 1000);
-
-    const early = await api('POST', '/api/days/close', {}, tokens.manager);
-    expect(early.json.code).toBe('shift_open');
 
     const pepsi = (await api('GET', '/api/stock', undefined, tokens.manager)).json.find((p: Json) => p.name === 'بيبسي');
     expect(pepsi.stockQty).toBe(46);

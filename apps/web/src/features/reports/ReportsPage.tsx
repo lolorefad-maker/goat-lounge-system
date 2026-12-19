@@ -26,7 +26,6 @@ import { can, useAuth } from '../../lib/auth';
 import { useFmt } from '../../lib/format';
 import { useDayReport, useDays, useFloor, useSessionsLog, useWithdrawals } from '../../lib/queries';
 import { CafeLog, DailyLog } from './DailyLog';
-import { CountOldShift } from '../../components/shell/ShiftPill';
 import { Modal } from '../../components/ui/overlays';
 import { EndDayDialog } from './EndDay';
 import { MonthlyTab } from './MonthlyTab';
@@ -218,7 +217,6 @@ function DaySummary({ r }: { r: DayReport }) {
   const log = useSessionsLog(r.day);
   const floor = useFloor();
   const devices = (log.data ?? []).filter((x) => !x.counter && !x.carried).length + (r.status === 'open' ? r.openSessions.count : 0);
-  const live = r.status === 'open' ? floor.data?.shift : null;
   const taken = useWithdrawals(r.day).data ?? [];
   const takenTotal = taken.reduce((a, w) => a + w.amount, 0);
   return (
@@ -246,27 +244,9 @@ function DaySummary({ r }: { r: DayReport }) {
         <Row className="!py-0" label={<span className="flex items-center gap-2"><Banknote className="size-4" />{t('checkout.cash')}</span>} value={<Money value={r.payments.byMethod.cash ?? 0} className="font-semibold text-fg" />} />
         <Row className="!py-0" label={<span className="flex items-center gap-2"><CreditCard className="size-4" />{t('checkout.card')}</span>} value={<Money value={r.payments.byMethod.card ?? 0} className="font-semibold text-fg" />} />
       </Card>
+      {taken.length > 0 && (
       <Card className="flex flex-col justify-center gap-2 p-5">
-        <div className="flex items-center gap-2 text-sm text-muted">
-          <Wallet className="size-4" />
-          {t('shift.title')}
-        </div>
-        {r.shifts.length === 0 ? (
-          <p className="text-sm text-faint">{t('ledger.noShift')}</p>
-        ) : (
-          r.shifts.map((s) => (
-            <div key={s.id} className="flex flex-col gap-1 border-b border-line pb-2 text-sm last:border-0 last:pb-0">
-              <Row className="!py-0" label={t('ledger.shiftOpenedAt')} value={<span className="font-semibold tabular-nums">{f.dateTime(s.openedAt)}</span>} />
-              <Row className="!py-0" label={t('ledger.shiftFloat')} value={<Money value={s.openingFloat} className="font-semibold text-fg" />} />
-              {s.closedAt ? (
-                <Row className="!py-0" label={t('ledger.shiftClosedAt')} value={<span className="tabular-nums">{f.dateTime(s.closedAt)}</span>} />
-              ) : (
-                <Row className="!py-0" label={t('shift.expected')} value={<Money value={live?.expectedCash ?? 0} className="font-semibold text-fg" />} />
-              )}
-            </div>
-          ))
-        )}
-        {taken.length > 0 && (
+        {(
           <div data-status="ending" className="tint mt-1 flex flex-col gap-1 rounded-control border p-2.5 text-sm">
             <Row className="!py-0" label={<span className="font-semibold">{t('ledger.accountantTook')}</span>} value={<Money value={takenTotal} className="font-semibold" />} />
             {taken.map((w) => (
@@ -281,6 +261,7 @@ function DaySummary({ r }: { r: DayReport }) {
           </div>
         )}
       </Card>
+      )}
     </div>
   );
 }
@@ -291,8 +272,6 @@ function ReportView({ r }: { r: DayReport }) {
   const f = useFmt();
   const [more, setMore] = useState(false);
   const role = useAuth((s) => s.user?.role);
-  // A drawer the day's end closed by itself: counted from here afterwards.
-  const [counting, setCounting] = useState<DayReport['shifts'][number] | null>(null);
   const maxStation = Math.max(1, ...r.stations.map((s) => s.amount));
 
   return (
@@ -366,42 +345,6 @@ function ReportView({ r }: { r: DayReport }) {
             <Row strong label={t('reports.net')} value={<Money value={r.payments.net} currency />} />
           </Card>
 
-          <Card className="p-5">
-            <SectionTitle>{t('reports.shifts')}</SectionTitle>
-            {r.shifts.length === 0 ? (
-              <p className="text-sm text-faint">{t('reports.noData')}</p>
-            ) : (
-              r.shifts.map((s) => (
-                <div key={s.id} className="flex items-center justify-between gap-3 border-b border-line py-2 text-sm last:border-0">
-                  <div>
-                    <div className="font-medium">{s.userName}</div>
-                    <div className="text-xs tabular-nums text-faint">
-                      {f.time(s.openedAt)} – {s.closedAt ? f.time(s.closedAt) : '…'}
-                    </div>
-                  </div>
-                  {s.variance != null ? (
-                    <span data-status={s.variance === 0 ? 'free' : s.variance < 0 ? 'overtime' : 'ending'} className="st-soft rounded-full px-2.5 py-1 text-xs font-semibold">
-                      {s.variance === 0 ? t('shift.balanced') : s.variance < 0 ? t('shift.short') : t('shift.over')} {s.variance !== 0 && <Money value={Math.abs(s.variance)} />}
-                    </span>
-                  ) : s.auto ? (
-                    <span className="flex max-w-[60%] flex-col items-end gap-1 text-end text-xs text-faint">
-                      {t('reports.autoShift', { time: s.closedAt ? f.time(s.closedAt) : '…' })}
-                      {can.shift(role) && (
-                        <Button size="sm" variant="warning" onClick={() => setCounting(s)}>
-                          {t('reports.countShift')}
-                        </Button>
-                      )}
-                    </span>
-                  ) : (
-                    <span className="text-xs text-faint">{t('reports.open')}</span>
-                  )}
-                </div>
-              ))
-            )}
-            <Modal open={!!counting} onOpenChange={(o) => !o && setCounting(null)} title={t('reports.countShift')} size="sm">
-              {counting && <CountOldShift s={counting} onDone={() => setCounting(null)} />}
-            </Modal>
-          </Card>
         </div>
 
         <div className="grid gap-6 lg:grid-cols-2">

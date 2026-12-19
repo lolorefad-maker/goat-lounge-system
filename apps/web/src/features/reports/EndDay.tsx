@@ -1,4 +1,4 @@
-import { parseMoney, type DayReport } from '@lounge/core';
+import type { DayReport } from '@lounge/core';
 import { clsx } from 'clsx';
 import { Banknote, Boxes, ChevronDown, CircleCheck, CreditCard, Gamepad2, Hourglass, Lock, Printer, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
@@ -20,8 +20,8 @@ interface Closed {
 }
 
 /**
- * "We're done for today": one screen that shows what the day made, counts the cash drawer
- * (closing the shift), optionally counts stock, then saves the day and starts the next one at zero.
+ * "We're done for today": one screen that shows what the day made, optionally counts stock, then
+ * saves the day and starts the next one at zero.
  */
 export function EndDayDialog({ report, onClose, onPrintDay }: { report: DayReport; onClose: () => void; onPrintDay: (day: string) => void }) {
   const { t } = useT();
@@ -30,18 +30,14 @@ export function EndDayDialog({ report, onClose, onPrintDay }: { report: DayRepor
   const floor = useFloor();
   const stock = useStock();
   const { busy, run } = useAction();
-  const [cash, setCash] = useState('');
   const [showStock, setShowStock] = useState(false);
   const [counts, setCounts] = useState<Record<string, string>>({});
   const [done, setDone] = useState<Closed | null>(null);
 
-  const shift = floor.data?.shift ?? null;
   const running = floor.data?.sessions.filter((s) => s.status === 'running') ?? [];
   const unpaid = floor.data?.sessions.filter((s) => s.status === 'ended') ?? [];
   const stationName = (id: string) => floor.data?.stations.find((s) => s.id === id)?.name ?? '';
   const tracked = (stock.data ?? []).filter((p) => p.trackStock);
-  const cashMinor = cash.trim() === '' ? null : parseMoney(cash, f.decimals);
-  const variance = shift && cashMinor != null ? cashMinor - shift.expectedCash : null;
   const dayLabel = (day: string) => f.date(new Date(`${day}T12:00:00Z`).getTime());
 
   const submit = async () => {
@@ -49,7 +45,8 @@ export function EndDayDialog({ report, onClose, onPrintDay }: { report: DayRepor
       counts: Object.entries(counts)
         .filter(([, v]) => v !== '' && Number.isInteger(Number(v)) && Number(v) >= 0)
         .map(([productId, v]) => ({ productId, countedQty: Number(v) })),
-      shift: shift && cashMinor != null ? { countedCash: cashMinor } : null,
+      // No shift screen: the server closes the drawer by itself.
+      shift: null,
     };
     const res = await run(() => post<Closed>('/api/days/close', payload));
     if (res) setDone(res);
@@ -82,9 +79,6 @@ export function EndDayDialog({ report, onClose, onPrintDay }: { report: DayRepor
             <Money value={done.report.revenue.total} currency className="mt-1 text-4xl font-bold" />
           </div>
           <p className="max-w-sm text-sm text-muted">{t('endDay.doneBody', { next: dayLabel(done.next) })}</p>
-          <p data-status="ending" className="st-soft rounded-control px-3 py-2 text-xs font-medium">
-            {t('endDay.openShiftNext')}
-          </p>
         </div>
       </Modal>
     );
@@ -98,7 +92,7 @@ export function EndDayDialog({ report, onClose, onPrintDay }: { report: DayRepor
       description={t('endDay.hint')}
       size="md"
       footer={
-        <Button variant="primary" size="xl" block loading={busy} disabled={!!shift && cashMinor == null} onClick={submit} icon={<Lock className="size-5" />}>
+        <Button variant="primary" size="xl" block loading={busy} onClick={submit} icon={<Lock className="size-5" />}>
           {t('endDay.confirm')}
         </Button>
       }
@@ -151,37 +145,6 @@ export function EndDayDialog({ report, onClose, onPrintDay }: { report: DayRepor
             <Button variant="ghost" size="sm" className="self-start" onClick={() => navigate('/floor')}>
               {t('endDay.goFloor')}
             </Button>
-          </section>
-        )}
-
-        {/* 3. The cash drawer (closes the shift) */}
-        {shift && (
-          <section className="rounded-card border border-line p-4">
-            <div className="flex items-center gap-2 font-semibold">
-              <Banknote className="size-5 text-muted" />
-              {t('endDay.cash')}
-            </div>
-            <p className="mt-1 text-sm text-muted">
-              {t('endDay.cashHint')} <Money value={shift.expectedCash} currency className="font-semibold text-fg" />
-            </p>
-            <Input
-              autoFocus={autoFocusField()}
-              inputMode="decimal"
-              aria-label={t('shift.counted')}
-              className="num mt-3 h-14 text-center text-2xl font-semibold"
-              placeholder={f.money(shift.expectedCash)}
-              value={cash}
-              onChange={(e) => setCash(e.target.value)}
-            />
-            {variance != null && (
-              <div
-                data-status={variance === 0 ? 'free' : variance < 0 ? 'overtime' : 'ending'}
-                className="st-soft mt-2 flex items-center justify-between rounded-control px-3 py-2 text-sm font-semibold"
-              >
-                <span>{variance === 0 ? t('shift.balanced') : variance < 0 ? t('shift.short') : t('shift.over')}</span>
-                <Money value={Math.abs(variance)} currency />
-              </div>
-            )}
           </section>
         )}
 

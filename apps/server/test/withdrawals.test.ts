@@ -61,8 +61,8 @@ describe('the accountant takes cash from the drawer', () => {
     const closed = await h.api('POST', '/api/shifts/close', { countedCash: expected }, cashier());
     expect(closed.json.variance).toBe(0);
     expect(closed.json.expectedCash).toBe(expected);
-    // Nothing can be taken once the shift is closed.
-    expect((await h.api('POST', '/api/withdrawals', { amount: 100 }, cashier())).json.code).toBe('no_open_shift');
+    // Once the drawer is closed, a new one starts from zero: nothing is there to take.
+    expect((await h.api('POST', '/api/withdrawals', { amount: 100 }, cashier())).json.code).toBe('withdrawal_too_large');
   });
 
   it('the waiter cannot', async () => {

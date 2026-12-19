@@ -157,9 +157,6 @@ describe('end the day in one step', () => {
     const before = (await h.api('GET', '/api/reports/day', undefined, h.tokens.manager)).json;
     expect(before.revenue.total).toBeGreaterThan(0);
 
-    // Without the cash count it is refused (the drawer must be counted first).
-    expect((await h.api('POST', '/api/days/close', {}, h.tokens.manager)).json.code).toBe('shift_open');
-
     const r = await h.api('POST', '/api/days/close', { shift: { countedCash: shift.expectedCash + 250, note: 'tip jar' } }, h.tokens.manager);
     expect(r.status).toBe(200);
     expect(r.json.report.revenue.total).toBe(before.revenue.total);
