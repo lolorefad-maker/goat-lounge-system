@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 import { create } from 'zustand';
 
 /**
@@ -24,6 +24,17 @@ export const serverNow = () => Date.now() + useClock.getState().offset;
 /** Re-renders every second with the server-adjusted time. */
 export function useNow(): number {
   return useClock((s) => s.now);
+}
+
+/**
+ * The time for a whole page: moves every 5 seconds (and at once when `dep`, the data it is used with,
+ * changes). Redrawing a page every second froze old devices; only the timers themselves
+ * (`<LiveTime>`) tick each second.
+ */
+export function useSlowNow(dep?: unknown): number {
+  const step = useClock((s) => Math.floor(s.now / 5000));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => Math.max(serverNow(), step * 5000), [step, dep]);
 }
 
 export function useClockTicker() {

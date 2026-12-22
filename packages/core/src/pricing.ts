@@ -81,6 +81,33 @@ export interface RateQuote {
   percentRuleId: string | null;
 }
 
+/** Play mode of three controllers. */
+export const THREE_HANDS = 'triple';
+
+/** `priceAs` value: no VIP device exists, so the prices of the VIP tier itself apply. */
+export const PRICE_AS_VIP_TIER = 'tier:vip';
+
+/** "VIP", "vip 2", "في اي بي", "ڤي آي بي"… */
+export const isVipName = (name: string) => /v\s*\.?\s*i\s*\.?\s*p/i.test(name) || /[فڤ]ي\s*[اآأإ]ي\s*[بپ]ي/.test(name);
+
+/** The station a price is looked up for: itself, or the VIP one it is priced as. */
+export function pricedAs(stations: Record<string, StationInfo>, s: StationInfo, priceAs: string | null | undefined): StationInfo {
+  if (!priceAs) return s;
+  // No id: the station's own price must not win over the VIP tier's.
+  if (priceAs === PRICE_AS_VIP_TIER) return { id: '', type: s.type, tier: 'vip' };
+  return stations[priceAs] ?? s;
+}
+
+/** Every mode a station plays: one with 2 and 4 Hands also plays 3 Hands. */
+export function playModes(modes: readonly string[]): string[] {
+  if (!modes.includes('single') || !modes.includes('multi') || modes.includes(THREE_HANDS)) return [...modes];
+  return modes.flatMap((m) => (m === 'multi' ? [THREE_HANDS, m] : [m]));
+}
+
+/** Can this mode be played on a station offering `modes`? GTA 6 runs on anything with 2 or 4 Hands. */
+export const offersMode = (modes: readonly string[], mode: string) =>
+  playModes(modes).includes(mode) || (mode === 'gta6' && (modes.includes('single') || modes.includes('multi')));
+
 const inList = <T>(list: readonly T[] | null | undefined, v: T) => !list || list.length === 0 || list.includes(v);
 
 function specificity(m: RuleMatch): number {
@@ -103,6 +130,9 @@ export function ruleAppliesAt(rule: PricingRule, station: StationInfo, mode: str
   if (!inList(m.modes, mode)) return false;
   if (m.startsAt != null && t < m.startsAt) return false;
   if (m.endsAt != null && t >= m.endsAt) return false;
+
+  // Most rules have no hours or days: skip the calendar work (this runs for every device, all the time).
+  if (!m.timeFrom && !m.timeTo && !m.daysOfWeek?.length && !m.dateFrom && !m.dateTo) return true;
 
   const dt = toLocal(t, tz);
   let anchor = dt;
@@ -141,12 +171,27 @@ export function quoteRate(
   tz: string,
 ): RateQuote | null {
   const applicable = rules.filter((r) => r.active && ruleAppliesAt(r, station, mode, t, tz));
-  const base = pickTop(applicable.filter((r) => r.effect.kind === 'rate'));
+  let rates = applicable.filter((r) => r.effect.kind === 'rate');
+  // A price for "any mode" does not name 3 Hands: 2 and 4 Hands may have their own, so go between them.
+  if (mode === THREE_HANDS) rates = rates.filter((r) => r.match.modes?.includes(THREE_HANDS));
+  const base = pickTop(rates);
   if (base && base.effect.kind === 'rate') {
     const pct = pickTop(applicable.filter((r) => r.effect.kind === 'percent'));
     let perHour: number = base.effect.perHour;
     if (pct && pct.effect.kind === 'percent') perHour = perHour * (1 + pct.effect.percent / 100);
     return { perHour: Math.max(0, perHour), baseRuleId: base.id, percentRuleId: pct?.id ?? null };
+  }
+  return builtInRate(rules, station, mode, t, tz);
+}
+
+/** Prices of the modes that need no rule of their own: 3 Hands and GTA 6. */
+function builtInRate(rules: PricingRule[], station: StationInfo, mode: string, t: number, tz: string): RateQuote | null {
+  // 3 Hands sits halfway between 2 and 4 Hands until the owner gives it a price.
+  if (mode === THREE_HANDS) {
+    const two = quoteRate(rules, station, 'single', t, tz);
+    const four = quoteRate(rules, station, 'multi', t, tz);
+    if (two && four) return { ...two, perHour: (two.perHour + four.perHour) / 2 };
+    return two ?? four;
   }
   // Built-in fixed rate for GTA 6 (2.500 JOD / hour = 2500 fils) on all stations
   if (mode === 'gta6') {
@@ -162,8 +207,12 @@ export function quoteRate(
 export function rateBoundaries(rules: PricingRule[], a: number, b: number, tz: string): number[] {
   if (b <= a) return [];
   const edges = new Set<number>([0]);
+  // Midnights and hours only matter when some price depends on the calendar.
+  let calendar = false;
   for (const r of rules) {
     if (!r.active) continue;
+    const m = r.match;
+    if (m.timeFrom || m.timeTo || m.daysOfWeek?.length || m.dateFrom || m.dateTo) calendar = true;
     if (r.match.timeFrom) edges.add(parseHHmm(r.match.timeFrom) % 1440);
     if (r.match.timeTo) edges.add(parseHHmm(r.match.timeTo) % 1440);
   }
@@ -172,6 +221,7 @@ export function rateBoundaries(rules: PricingRule[], a: number, b: number, tz: s
     if (!r.active) continue;
     for (const edge of [r.match.startsAt, r.match.endsAt]) if (edge != null && edge > a && edge < b) out.add(edge);
   }
+  if (!calendar) return [...out].sort((x, y) => x - y);
   let day = toLocal(a, tz).startOf('day');
   while (day.toMillis() < b) {
     for (const minutes of edges) {

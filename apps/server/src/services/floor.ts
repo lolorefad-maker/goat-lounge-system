@@ -92,7 +92,8 @@ export async function floorSnapshot(q: Q, branchId: string, now: number) {
     shift,
     /** Drawers the day's end closed by itself and nobody counted yet. */
     uncountedShifts: uncounted,
-    stations: stationRows,
+    // A VIP name typed on an earlier day no longer counts.
+    stations: stationRows.map(({ priceAsDay, ...s }) => ({ ...s, priceAs: priceAsDay === day ? s.priceAs : null })),
     /** Deleted stations (id + name), so past sessions in the ledger still name their station. */
     archivedStations,
     rules,
@@ -144,6 +145,7 @@ export async function floorSnapshot(q: Q, branchId: string, now: number) {
           paused: g.paused,
           startedAt: g.startedAt.getTime(),
           endedAt: g.endedAt?.getTime() ?? null,
+          priceAs: g.priceAs,
         })),
       };
     }),

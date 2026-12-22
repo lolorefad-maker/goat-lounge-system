@@ -1,58 +1,40 @@
-import type { BillingContext } from '@lounge/core';
+import { offersMode, playModes, type BillingContext } from '@lounge/core';
 import { clsx } from 'clsx';
 import {
   Banknote,
   BarChart3,
-  Boxes,
-  ChevronDown,
   CircleCheck,
   Clock,
-  Coffee,
-  Edit2,
   FileSpreadsheet,
   Gift,
-  Gamepad2,
-  Hourglass,
-  Layers,
   Minus,
-  Pause,
-  Play,
   Plus,
-  RefreshCw,
-  Repeat,
   Search,
-  SlidersHorizontal,
   Smartphone,
-  Square,
-  Timer,
-  Trash2,
-  User,
-  UserCheck,
-  Users,
-  Wallet,
-  X,
 } from 'lucide-react';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { toast } from 'sonner';
-import { TypeIcon } from '../../components/station/status';
 import { Button } from '../../components/ui/button';
 import { toastError, useAction } from '../../components/ui/feedback';
 import { Modal } from '../../components/ui/overlays';
-import { Field, Input, Money, Num, Row, Segmented, Skeleton } from '../../components/ui/primitives';
+import { Field, Input, Money, Row, Segmented, Skeleton } from '../../components/ui/primitives';
 import { useT } from '../../i18n';
 import { ApiError, post } from '../../lib/api';
 import { can, useAuth } from '../../lib/auth';
+import { serverNow } from '../../lib/clock';
 import { useFmt } from '../../lib/format';
-import { rateNow, type StationView } from '../../lib/live';
+import { rateNow, sessionClock, type StationView } from '../../lib/live';
 import { useProducts, useSessionBill } from '../../lib/queries';
-import type { Floor, FloorSession, Product, Station } from '../../lib/types';
-import { announceStock, useCart } from '../cafe/products';
+import type { Floor, FloorSession, Station } from '../../lib/types';
+import { useCart } from '../cafe/products';
 import { BillWhatsAppButton } from '../checkout/BillWhatsAppButton';
 import { WhatsAppButton } from '../rewards/WhatsAppButton';
 import { SheetFormatBar, cellFx } from './SheetFormatBar';
 import { useSheetFormat, type SheetCol } from './sheetFormat';
-import { SHEET_NAME_MAX, useSheetNames, useTodayNames } from './sheetNames';
+import { ForgetButton } from './ForgetSession';
+import { NO_NAMES, useSheetNames } from './sheetNames';
+import { MODE_LOOK, SheetRow, type RowActions } from './SheetRow';
 
 /** Column letters row (click a letter to select the column for coloring). */
 const LETTER_HEADS: { col: SheetCol; cls: string; label?: string }[] = [
@@ -75,13 +57,15 @@ interface FloorSheetViewProps {
   ctx: BillingContext;
   now: number;
   views: StationView[];
+  /** The ones that pass the page's filters; totals always count every device. */
+  shown: StationView[];
   rateLabels: Map<string, string | null>;
   onOpenStation: (stationId: string) => void;
   onOpenSession: (sessionId: string) => void;
   onCheckout: (sessionId: string) => void;
   onQuickStart: (station: Station, kind: 'open' | 'fixed', minutes?: number, mode?: string, startedMinutesAgo?: number) => Promise<void>;
   onTogglePause: (view: StationView) => Promise<void>;
-  onQuickCheckout: (sessionId: string) => Promise<void>;
+  onQuickCheckout: (sessionId: string) => void;
   onChangeMode?: (sessionId: string, nextMode: string) => Promise<void>;
   onAdjustTime?: (sessionId: string, playedMinutes: number) => Promise<void>;
 }
@@ -91,6 +75,7 @@ export function FloorSheetView({
   ctx,
   now,
   views,
+  shown,
   rateLabels,
   onOpenStation,
   onOpenSession,
@@ -102,21 +87,17 @@ export function FloorSheetView({
   onAdjustTime,
 }: FloorSheetViewProps) {
   const { t } = useT();
-  const f = useFmt();
   const role = useAuth((s) => s.user?.role);
   const canManage = can.manageSessions(role);
 
   // Device names the cashier typed today (the column starts empty each new day)
-  const todayNames = useTodayNames(floor.day);
-  const setSheetName = useSheetNames((st) => st.setName);
-  const nameOf = (st: Station) => todayNames[st.id]?.trim() || st.name;
 
   // Search & Filter
   const [search, setSearch] = useState('');
+  // Read only while searching: typing a name must not redraw the whole table.
+  const todayNames = useSheetNames((st) => (search.trim() && st.day === floor.day ? st.names : NO_NAMES));
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'free' | 'ending' | 'overtime'>('all');
 
-  // Mode selection state per station (defaults to 'single' or station.modes[0])
-  const [selectedModes, setSelectedModes] = useState<Record<string, string>>({});
   const [startModalStation, setStartModalStation] = useState<{ station: Station; defaultMode: string } | null>(null);
 
   // Modals state
@@ -131,9 +112,31 @@ export function FloorSheetView({
   const [selCol, setSelCol] = useState<SheetCol | null>(null);
   const fx = (col: SheetCol) => cellFx(colFormats[col], selCol === col);
 
+  // One set of handlers for all rows, never a new one: a row redraws only when its own device changes.
+  const handlers: RowActions = {
+    start: (station) => setStartModalStation({ station, defaultMode: station.modes.includes('single') ? 'single' : (station.modes[0] ?? 'single') }),
+    cafe: (session, stationName) => setCafeSession({ session, stationName }),
+    settle: (sessionId, stationName, method) => setSettle({ sessionId, stationName, method }),
+    customer: (session) =>
+      setEditingCustomer({ sessionId: session.id, currentPhone: session.customer?.phone ?? '', currentName: session.customer?.name ?? session.label ?? '' }),
+    adjust: (session, stationName) =>
+      setAdjustingSession({ sessionId: session.id, stationName, currentPlayedMinutes: Math.ceil(sessionClock(session, serverNow()).playedMs / 60_000) }),
+    pause: (view) => void onTogglePause(view),
+    end: (sessionId) => onQuickCheckout(sessionId),
+    mode: (sessionId, next) => void onChangeMode?.(sessionId, next),
+    details: (view) => (view.session ? onOpenSession(view.session.id) : onOpenStation(view.station.id)),
+  };
+  const latest = useRef(handlers);
+  latest.current = handlers;
+  const on = useMemo(
+    () =>
+      Object.fromEntries((Object.keys(latest.current) as (keyof RowActions)[]).map((k) => [k, (...args: unknown[]) => (latest.current[k] as (...a: unknown[]) => void)(...args)])) as unknown as RowActions,
+    [],
+  );
+
   // Filter views
   const filteredViews = useMemo(() => {
-    return views.filter((v) => {
+    return shown.filter((v) => {
       if (statusFilter !== 'all') {
         if (statusFilter === 'active' && !['active', 'ending', 'overtime', 'paused'].includes(v.status)) return false;
         if (statusFilter === 'free' && v.status !== 'free') return false;
@@ -150,7 +153,16 @@ export function FloorSheetView({
       }
       return true;
     });
-  }, [views, statusFilter, search, todayNames]);
+  }, [shown, statusFilter, search, todayNames]);
+
+  // The first screenful at once, the rest right after: an old device shows the floor sooner and never freezes on it.
+  const [rows, setRows] = useState(6);
+  const more = rows < filteredViews.length;
+  useEffect(() => {
+    if (!more) return;
+    const timer = setTimeout(() => setRows((n) => n + 6), 30);
+    return () => clearTimeout(timer);
+  }, [more, rows]);
 
   // Aggregate totals (like Google Sheets SUM formulas)
   const totals = useMemo(() => {
@@ -206,7 +218,7 @@ export function FloorSheetView({
             <div className="flex items-center gap-2">
               <span className="text-sm font-bold text-fg">جدول إدارة الأجهزة (Google Sheet View)</span>
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                <span className="size-1.5 animate-pulse rounded-full bg-emerald-500" />
+                <span className="size-1.5 rounded-full bg-emerald-500" />
                 حساب تلقائي مباشر
               </span>
             </div>
@@ -329,407 +341,19 @@ export function FloorSheetView({
                 </td>
               </tr>
             ) : (
-              filteredViews.map((v, idx) => {
-                const s = v.station;
-                const session = v.session;
-                const isRunning = session && session.status === 'running';
-                const isEnded = session && session.status === 'ended';
-                const hasSession = !!session;
-                const live = v.live;
-
-                // Monetary calculations
-                const playCost = v.bill?.total ?? 0;
-                const cafeCost = session?.itemsTotal ?? 0;
-                const totalCost = playCost + cafeCost;
-
-                // Mode logic (2 Hands / 4 Hands)
-                const curSegment = session?.segments.find((seg) => seg.endedAt === null);
-                const currentSessionMode = curSegment?.mode ?? session?.segments.at(-1)?.mode ?? 'single';
-                const selectedMode = selectedModes[s.id] ?? (s.modes.includes('single') ? 'single' : (s.modes[0] ?? 'single'));
-                const singleRateQuote = s.modes.includes('single') ? rateNow(ctx, s, 'single', now) : null;
-                const multiRateQuote = s.modes.includes('multi') ? rateNow(ctx, s, 'multi', now) : null;
-
-                // Rate string
-                const rateStr = rateLabels.get(s.id) ?? '';
-
-                return (
-                  <tr
-                    key={s.id}
-                    className={clsx(
-                      'transition-colors hover:bg-surface-2/60',
-                      isRunning ? 'bg-surface-1' : 'bg-surface-1/40',
-                      v.status === 'overtime' && 'bg-rose-500/5',
-                      v.status === 'ending' && 'bg-amber-500/5',
-                    )}
-                  >
-                    {/* Column A: Row Number */}
-                    <td {...fx('A')} className="border-e border-line-strong px-2 py-2.5 text-center font-mono sheet-text-11 text-faint">
-                      {idx + 1}
-                    </td>
-
-                    {/* Column B: Station Name & Info */}
-                    <td {...fx('B')} className="border-e border-line-strong px-2 py-1.5">
-                      <div className="flex items-center gap-1.5">
-                        <TypeIcon type={s.type} className="size-4 shrink-0 text-muted" />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1">
-                            {/* The cashier types the device's name: empty at the start of each day */}
-                            <input
-                              type="text"
-                              value={todayNames[s.id] ?? ''}
-                              onChange={(e) => setSheetName(floor.day, s.id, e.target.value)}
-                              onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-                              maxLength={SHEET_NAME_MAX}
-                              placeholder={t('sheetNames.placeholder')}
-                              aria-label={t('sheetNames.label', { name: s.name })}
-                              title={t('sheetNames.hint')}
-                              className="w-full min-w-0 rounded border border-transparent bg-transparent px-1.5 py-1 text-sm font-bold text-fg transition-colors placeholder:font-normal placeholder:text-faint hover:border-line focus:border-accent focus:bg-surface-1 focus:outline-none"
-                            />
-                            {s.tier === 'vip' && (
-                              <span className="shrink-0 rounded bg-amber-500/20 px-1 py-0.2 sheet-text-9 font-bold text-amber-600 dark:text-amber-400">
-                                VIP
-                              </span>
-                            )}
-                          </div>
-                          <div className="truncate ps-1.5 sheet-text-10 text-faint">
-                            <span className="font-mono">{s.name}</span>
-                            {s.zone ? <span> · {s.zone}</span> : null}
-                            <span className="font-mono"> · {rateStr}</span>
-                          </div>
-                        </div>
-                      </div>
-                    </td>
-
-                    {/* Column C: Status Badge */}
-                    <td {...fx('C')} className="border-e border-line-strong px-2 py-2 text-center">
-                      <span
-                        className={clsx(
-                          'inline-flex items-center gap-1 rounded-full px-2 py-0.5 sheet-text-11 font-semibold',
-                          v.status === 'free' && 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
-                          v.status === 'active' && 'bg-blue-500/15 text-blue-600 dark:text-blue-400',
-                          v.status === 'paused' && 'bg-violet-500/15 text-violet-600 dark:text-violet-400',
-                          v.status === 'ending' && 'bg-amber-500/20 text-amber-600 dark:text-amber-400',
-                          v.status === 'overtime' && 'bg-rose-500/20 text-rose-600 dark:text-rose-400 animate-pulse',
-                        )}
-                      >
-                        {v.status === 'free' && <CircleCheck className="size-3" />}
-                        {v.status === 'active' && <Gamepad2 className="size-3" />}
-                        {v.status === 'paused' && <Pause className="size-3" />}
-                        {v.status === 'ending' && <Hourglass className="size-3" />}
-                        {v.status === 'overtime' && <Timer className="size-3" />}
-                        <span>
-                          {v.status === 'free'
-                            ? 'متاح'
-                            : v.status === 'active'
-                              ? 'يلعب'
-                              : v.status === 'paused'
-                                ? 'متوقف'
-                                : v.status === 'ending'
-                                  ? 'ينتهي قريباً'
-                                  : v.status === 'overtime'
-                                    ? 'وقت إضافي'
-                                    : v.status}
-                        </span>
-                      </span>
-                    </td>
-
-                    {/* Column D: Customer */}
-                    <td {...fx('D')} className="border-e border-line-strong px-3 py-2">
-                      {session?.customer ? (
-                        <div className="flex items-center justify-between gap-1">
-                          <div>
-                            <div className="font-medium text-fg">{session.customer.name || 'عميل'}</div>
-                            <div className="font-mono sheet-text-10 text-muted">+{session.customer.phone}</div>
-                          </div>
-                          {canManage && (
-                            <button
-                              onClick={() =>
-                                setEditingCustomer({
-                                   sessionId: session.id,
-                                   currentPhone: session.customer?.phone ?? '',
-                                   currentName: session.customer?.name ?? '',
-                                })
-                              }
-                              className="rounded p-1 text-faint hover:bg-surface-2 hover:text-fg"
-                              title="تعديل العميل"
-                            >
-                              <Edit2 className="size-3" />
-                            </button>
-                          )}
-                        </div>
-                      ) : session ? (
-                        <button
-                          onClick={() =>
-                            setEditingCustomer({
-                              sessionId: session.id,
-                              currentPhone: '',
-                              currentName: session.label ?? '',
-                            })
-                          }
-                          className="flex items-center gap-1 sheet-text-11 text-muted hover:text-accent"
-                        >
-                          <User className="size-3" />
-                          <span>{session.label ? session.label : '+ إضافة اسم/رقم'}</span>
-                        </button>
-                      ) : (
-                        <span className="text-faint">-</span>
-                      )}
-                    </td>
-
-                    {/* Column E: Start Cell (بدء اللعب مع خيار 2 Hands / 4 Hands) */}
-                    <td {...fx('E')} className="border-e border-line-strong px-2 py-1.5 text-center bg-emerald-500/5">
-                      {isRunning ? (
-                        <div className="flex flex-col items-center justify-center gap-1">
-                          {/* Current Mode Badge + Quick 1-click Switch */}
-                          <div className="flex items-center gap-1">
-                            <span
-                              data-solid
-                              className={clsx(
-                                'inline-flex items-center gap-1 rounded px-2 py-0.5 sheet-text-10 font-bold text-white shadow-xs',
-                                currentSessionMode === 'gta6'
-                                  ? 'bg-amber-600'
-                                  : currentSessionMode === 'multi'
-                                    ? 'bg-purple-600'
-                                    : 'bg-blue-600',
-                              )}
-                            >
-                              {currentSessionMode === 'gta6' ? (
-                                <Gamepad2 className="size-3" />
-                              ) : currentSessionMode === 'multi' ? (
-                                <Users className="size-3" />
-                              ) : (
-                                <User className="size-3" />
-                              )}
-                              <span>{currentSessionMode === 'gta6' ? 'GTA 6' : currentSessionMode === 'multi' ? '4 Hands' : '2 Hands'}</span>
-                            </span>
-
-                            {canManage && onChangeMode && (
-                              <div className="flex items-center gap-0.5">
-                                {currentSessionMode !== 'single' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onChangeMode(session.id, 'single')}
-                                    className="rounded border border-line bg-surface-2 px-1 py-0.5 sheet-text-9 font-semibold text-muted hover:border-accent hover:text-accent transition-colors"
-                                    title="تبديل اللعب إلى 2 Hands"
-                                  >
-                                    2 Hands
-                                  </button>
-                                )}
-                                {currentSessionMode !== 'multi' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onChangeMode(session.id, 'multi')}
-                                    className="rounded border border-line bg-surface-2 px-1 py-0.5 sheet-text-9 font-semibold text-muted hover:border-accent hover:text-accent transition-colors"
-                                    title="تبديل اللعب إلى 4 Hands"
-                                  >
-                                    4 Hands
-                                  </button>
-                                )}
-                                {currentSessionMode !== 'gta6' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onChangeMode(session.id, 'gta6')}
-                                    className="rounded border border-amber-500/50 bg-amber-500/10 px-1 py-0.5 sheet-text-9 font-bold text-amber-700 dark:text-amber-400 hover:bg-amber-500/20 transition-colors"
-                                    title="تبديل اللعب إلى GTA 6 (2.50 د.أ)"
-                                  >
-                                    GTA 6
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-1 font-mono font-bold text-fg">
-                            <span className="text-sm">{live ? f.duration(live.playedMs) : '--:--'}</span>
-                            {canManage && (
-                              <button
-                                onClick={() => onTogglePause(v)}
-                                className="rounded p-0.5 text-muted hover:bg-surface-2 hover:text-fg"
-                                title={v.status === 'paused' ? 'استئناف' : 'إيقاف مؤقت'}
-                              >
-                                {v.status === 'paused' ? <Play className="size-3 text-emerald-600" /> : <Pause className="size-3 text-amber-600" />}
-                              </button>
-                            )}
-                            {canManage && onAdjustTime && (
-                              <button
-                                onClick={() => {
-                                  const playedMin = Math.ceil((live?.playedMs ?? 0) / 60_000);
-                                  setAdjustingSession({
-                                    sessionId: session.id,
-                                    stationName: nameOf(s),
-                                    currentPlayedMinutes: playedMin,
-                                  });
-                                }}
-                                className="rounded p-0.5 text-muted hover:bg-surface-2 hover:text-accent transition-colors"
-                                title="تعديل وقت اللعب (في حال بلشوا قبل أو حابب تعدل الدقائق)"
-                              >
-                                <Clock className="size-3 text-amber-600" />
-                              </button>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (canManage && onAdjustTime) {
-                                const playedMin = Math.ceil((live?.playedMs ?? 0) / 60_000);
-                                setAdjustingSession({
-                                  sessionId: session.id,
-                                  stationName: nameOf(s),
-                                  currentPlayedMinutes: playedMin,
-                                });
-                              }
-                            }}
-                            className="sheet-text-10 text-muted hover:text-accent flex items-center gap-0.5 transition-colors cursor-pointer"
-                            title="اضغط لتعديل وقت البدء أو الدقائق"
-                          >
-                            <span>بدء: {f.time(session.startedAt)}</span>
-                            <Edit2 className="size-2.5 opacity-60" />
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="flex items-center justify-center py-1">
-                          <button
-                            type="button"
-                            onClick={() => setStartModalStation({ station: s, defaultMode: 'single' })}
-                            data-solid
-                            className="inline-flex min-h-8 whitespace-nowrap items-center justify-center gap-1.5 rounded-md bg-emerald-600 px-4 text-xs font-black text-white shadow-sm hover:bg-emerald-700 active:scale-95 transition-all"
-                            title="بدء تشغيل الجهاز واختيار نوع اللعبة (2 Hands / 4 Hands / GTA 6)"
-                          >
-                            <Play className="size-3.5 fill-current" />
-                            <span>بدء اللعب ⏱️</span>
-                          </button>
-                        </div>
-                      )}
-                    </td>
-
-                    {/* Column F: Cafeteria (كافيتريا بين البدء والإنهاء بخط عريض وواضح) */}
-                    <td {...fx('F')} className="border-e border-line-strong px-2.5 py-1.5 bg-amber-500/10 dark:bg-amber-500/15">
-                      {hasSession ? (
-                        <div className="flex items-center justify-between gap-2">
-                          <button
-                            onClick={() => setCafeSession({ session, stationName: nameOf(s) })}
-                            className="inline-flex min-h-8 whitespace-nowrap flex-1 items-center justify-center gap-1.5 rounded-md border-2 border-amber-500/70 bg-amber-500/25 px-2.5 text-xs font-black text-amber-950 dark:text-amber-100 hover:bg-amber-500/40 active:scale-95 transition-all shadow-xs"
-                            title="فتح قائمة الكافيتريا لاختيار الطلبات"
-                          >
-                            <Coffee className="size-4 text-amber-700 dark:text-amber-300 stroke-[2.5]" />
-                            <span className="font-black text-xs tracking-wide">كافيتريا</span>
-                            <Plus className="size-3.5 stroke-[3]" />
-                          </button>
-
-                          {session.itemsCount > 0 && (
-                            <span
-                              onClick={() => setCafeSession({ session, stationName: nameOf(s) })}
-                              className="cursor-pointer rounded-md bg-amber-500/35 border-2 border-amber-500/60 px-2 py-0.5 font-mono text-xs font-black text-amber-950 dark:text-amber-100 hover:underline shrink-0 shadow-xs"
-                              title="عرض الطلبات الحالية"
-                            >
-                              <Num>{session.itemsCount}</Num> طلب
-                            </span>
-                          )}
-                        </div>
-                      ) : (
-                        <button
-                          onClick={() => {
-                            toast.info('قم ببدء الجهاز أولاً لإضافة طلبات كافيتريا إليه أو افتح صفحة الكافيتيريا للبيع المباشر');
-                          }}
-                          className="inline-flex min-h-8 whitespace-nowrap w-full items-center justify-center gap-1.5 rounded-md border-2 border-dashed border-amber-500/40 text-xs font-black text-muted/70 hover:text-fg hover:border-amber-500/70"
-                        >
-                          <Coffee className="size-3.5 opacity-50" />
-                          <span className="font-black text-xs">كافيتريا</span>
-                        </button>
-                      )}
-                    </td>
-
-                    {/* Column G: End Cell (إنهاء اللعب) */}
-                    <td {...fx('G')} className="border-e border-line-strong px-2 py-1.5 text-center bg-rose-500/5">
-                      {isRunning ? (
-                        <button
-                          onClick={() => onQuickCheckout(session.id)}
-                          data-solid
-                          className="inline-flex min-h-7 whitespace-nowrap items-center gap-1 rounded bg-rose-600 px-3 sheet-text-11 font-bold text-white shadow-sm hover:bg-rose-700 active:scale-95 transition-all"
-                          title="إنهاء الجلسة وحساب الوقت"
-                        >
-                          <Square className="size-3 fill-current" />
-                          <span>إنهاء ⏹️</span>
-                        </button>
-                      ) : isEnded ? (
-                        <div className="flex flex-col items-center sheet-text-10 text-muted">
-                          <span className="font-semibold text-rose-600">منتهي</span>
-                          <span>{session.endedAt ? f.time(session.endedAt) : ''}</span>
-                        </div>
-                      ) : (
-                        <span className="text-faint">-</span>
-                      )}
-                    </td>
-
-                    {/* Column H: Play Cost (حساب اللعب) */}
-                    <td {...fx('H')} className="border-e border-line-strong px-3 py-2 text-end font-mono font-semibold">
-                      {hasSession ? <Money value={playCost} /> : <span className="text-faint">0.00</span>}
-                      {/* What the time is billed as (hour rule: 5 min → 1 h, 1:21 → 2 h) */}
-                      {hasSession && v.bill && v.bill.billableMs !== v.bill.playedMs && (
-                        <div className="mt-0.5 whitespace-nowrap font-sans sheet-text-10 font-medium text-muted">
-                          {t('sheetPay.billedAs', { d: f.span(v.bill.billableMs) })}
-                        </div>
-                      )}
-                    </td>
-
-                    {/* Column I: Cafeteria Cost (حساب الكافيتريا) */}
-                    <td {...fx('I')} className="border-e border-line-strong px-3 py-2 text-end font-mono font-bold text-amber-700 dark:text-amber-400">
-                      {hasSession && cafeCost > 0 ? <Money value={cafeCost} /> : <span className="text-faint">0.00</span>}
-                    </td>
-
-                    {/* Column J: Total Bill (المجموع الكلي - يحسب لحاله) */}
-                    <td {...fx('J')} className="border-e border-line-strong px-3 py-2 text-end font-mono font-black text-sm bg-accent/10 text-accent">
-                      {hasSession ? <Money value={totalCost} /> : <span className="text-faint">0.00</span>}
-                    </td>
-
-                    {/* Column K: Payment type (كاش / كليك) — pays the whole bill and closes it */}
-                    <td {...fx('K')} className="border-e border-line-strong px-2 py-1.5">
-                      {hasSession ? (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            data-solid
-                            onClick={() => setSettle({ sessionId: session.id, stationName: nameOf(s), method: 'cash' })}
-                            className="inline-flex min-h-8 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md bg-emerald-600 px-2 text-xs font-bold text-white shadow-sm transition-all hover:bg-emerald-700 active:scale-95"
-                            title={t('sheetPay.payCash')}
-                          >
-                            <Banknote className="size-3.5" />
-                            <span>{t('sheetPay.cash')}</span>
-                          </button>
-                          <button
-                            type="button"
-                            data-solid
-                            onClick={() => setSettle({ sessionId: session.id, stationName: nameOf(s), method: 'card' })}
-                            className="inline-flex min-h-8 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md bg-sky-600 px-2 text-xs font-bold text-white shadow-sm transition-all hover:bg-sky-700 active:scale-95"
-                            title={t('sheetPay.payCliq')}
-                          >
-                            <Smartphone className="size-3.5" />
-                            <span>{t('sheetPay.cliq')}</span>
-                          </button>
-                        </div>
-                      ) : (
-                        <span className="text-faint">-</span>
-                      )}
-                    </td>
-
-                    {/* Column L: Actions */}
-                    <td {...fx('L')} className="px-2 py-1.5 text-center">
-                      <div className="flex items-center justify-center gap-1">
-                        <button
-                          onClick={() => {
-                            if (session) onOpenSession(session.id);
-                            else onOpenStation(s.id);
-                          }}
-                          className="rounded border border-line bg-surface-2 p-1.5 text-muted hover:border-accent hover:text-accent active:scale-95 transition-all"
-                          title="فتح تفاصيل الجهاز والتحكم المتقدم"
-                        >
-                          <SlidersHorizontal className="size-3.5" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })
+              filteredViews.slice(0, rows).map((v, idx) => (
+                <SheetRow
+                  key={v.station.id}
+                  view={v}
+                  index={idx + 1}
+                  day={floor.day}
+                  rate={rateLabels.get(v.station.id) ?? ''}
+                  canManage={canManage}
+                  colFormats={colFormats}
+                  selCol={selCol}
+                  on={on}
+                />
+              ))
             )}
           </tbody>
 
@@ -784,7 +408,6 @@ export function FloorSheetView({
           sessionId={settle.sessionId}
           stationName={settle.stationName}
           initialMethod={settle.method}
-          hasOpenShift
           onClose={() => setSettle(null)}
           onFullCheckout={() => {
             const sid = settle.sessionId;
@@ -843,7 +466,6 @@ function QuickCafeDialog({
   stationName: string;
   onClose: () => void;
 }) {
-  const { t } = useT();
   const products = useProducts();
   const productList = products.data ?? [];
   const activeProducts = useMemo(() => productList.filter((p) => p.active), [productList]);
@@ -1018,36 +640,31 @@ function QuickSettleDialog({
   sessionId,
   stationName,
   initialMethod,
-  hasOpenShift,
   onClose,
   onFullCheckout,
 }: {
   sessionId: string;
   stationName: string;
   initialMethod: 'cash' | 'card';
-  hasOpenShift: boolean;
   onClose: () => void;
   onFullCheckout: () => void;
 }) {
   const { t } = useT();
   const f = useFmt();
-  const bill = useSessionBill(sessionId);
+  // Priced at the moment the window opened; the device keeps running until the payment is confirmed.
+  const [at, setAt] = useState(() => Math.floor(serverNow()));
+  const bill = useSessionBill(sessionId, at);
+  const role = useAuth((st) => st.user?.role);
   const [method, setMethod] = useState<'cash' | 'card'>(initialMethod);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<SettleDone | null>(null);
-
-  // A running device is priced "as of now": take fresh numbers when the window opens.
-  useEffect(() => {
-    void bill.refetch();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const data = bill.data;
   const totals = data?.totals;
   const due = totals?.due ?? 0;
   const running = data?.session.status === 'running';
   const methodLabel = method === 'cash' ? t('sheetPay.cash') : t('sheetPay.cliq');
-  const blocked = !totals || due < 0 || (due > 0 && !hasOpenShift);
+  const blocked = !totals || due < 0;
   const title = t('sheetPay.title', { name: stationName });
 
   const confirm = async () => {
@@ -1057,6 +674,7 @@ function QuickSettleDialog({
       const res = await post<SettleDone>(`/api/sessions/${sessionId}/checkout`, {
         payments: due === 0 ? [] : [{ method, amount: due }],
         expectedTotal: totals.total,
+        at,
       });
       const phone = res.reward?.phone ?? data?.customer?.phone ?? null;
       if (phone || res.reward) {
@@ -1067,7 +685,7 @@ function QuickSettleDialog({
       }
     } catch (err) {
       toastError(err);
-      if (err instanceof ApiError && err.code === 'bill_changed') void bill.refetch();
+      if (err instanceof ApiError && err.code === 'bill_changed') setAt(Math.floor(serverNow()));
     } finally {
       setBusy(false);
     }
@@ -1114,7 +732,7 @@ function QuickSettleDialog({
 
             <div className="flex flex-col rounded-card border border-line bg-surface-2 px-3 py-1.5">
               <Row label={t('sheetPay.played')} value={<span className="text-fg">{f.span(data.time.playedMs)}</span>} />
-              {data.time.billableMs !== data.time.playedMs && (
+              {Math.round(data.time.billableMs / 60_000) !== Math.round(data.time.playedMs / 60_000) && (
                 <Row label={t('sheetPay.billed')} value={<span className="font-semibold text-fg">{f.span(data.time.billableMs)}</span>} />
               )}
               <Row label={t('sheetPay.play')} value={<Money value={data.time.total} className="text-fg" />} />
@@ -1164,11 +782,6 @@ function QuickSettleDialog({
               ]}
             />
 
-            {due > 0 && !hasOpenShift && (
-              <p data-status="ending" className="tint rounded-control border px-3 py-2 text-xs font-semibold st-fg">
-                {t('sheetPay.noShift')}
-              </p>
-            )}
             {due < 0 && <p className="rounded-control border border-line px-3 py-2 text-xs text-muted">{t('sheetPay.refundFull')}</p>}
             {data.reward && (
               <p data-status="free" className="tint flex items-center gap-1.5 rounded-control border px-3 py-2 text-xs font-semibold">
@@ -1179,9 +792,12 @@ function QuickSettleDialog({
             <Button variant="primary" size="lg" block loading={busy} disabled={blocked} onClick={confirm}>
               {t('sheetPay.confirm', { method: methodLabel })}
             </Button>
-            <Button variant="ghost" size="sm" block onClick={onFullCheckout} className="text-muted">
-              {t('sheetPay.fullCheckout')}
-            </Button>
+            <div className="flex gap-2">
+              <Button variant="ghost" size="sm" block onClick={onFullCheckout} className="text-muted">
+                {t('sheetPay.fullCheckout')}
+              </Button>
+              {can.manageSessions(role) && data.paid === 0 && <ForgetButton size="sm" sessionId={sessionId} stationName={stationName} onDone={onClose} />}
+            </div>
           </>
         )}
       </div>
@@ -1282,6 +898,7 @@ function QuickStartCustomModal({
   onClose: () => void;
   onStart: (station: Station, kind: 'open' | 'fixed', minutes?: number, mode?: string, startedMinutesAgo?: number) => Promise<void>;
 }) {
+  const { tk } = useT();
   const f = useFmt();
   const [mode, setMode] = useState(defaultMode);
   const [kind, setKind] = useState<'open' | 'fixed'>('open');
@@ -1290,8 +907,7 @@ function QuickStartCustomModal({
   const [busy, setBusy] = useState(false);
 
   const quote = rateNow(ctx, station, mode, now);
-  const singleRateQuote = rateNow(ctx, station, 'single', now);
-  const multiRateQuote = rateNow(ctx, station, 'multi', now);
+  const modes = [...playModes(station.modes), ...(offersMode(station.modes, 'gta6') ? ['gta6'] : [])];
   const simulatedStartTime = now - startedMinutesAgo * 60_000;
 
   const handleStart = async () => {
@@ -1332,90 +948,37 @@ function QuickStartCustomModal({
         {/* Mode Selector */}
         <div>
           <label className="mb-2 block font-black text-sm text-fg">شو بده يلعب الزبون؟ (اختر نوع اللعب):</label>
-          <div className="grid grid-cols-3 gap-2.5">
-            {/* Single Card */}
-            <div
-              onClick={() => setMode('single')}
-              className={clsx(
-                'flex flex-col items-center justify-between rounded-xl border-2 p-3 transition-all cursor-pointer text-center relative shadow-xs',
-                mode === 'single'
-                  ? 'border-blue-600 bg-blue-500/10 text-blue-700 dark:text-blue-300 ring-2 ring-blue-500/30'
-                  : 'border-line bg-surface-2 text-muted hover:border-line-strong hover:bg-surface-3',
-              )}
-            >
-              <User className="size-6 mb-1 text-blue-600" />
-              <span className="text-sm font-black text-fg">2 Hands</span>
-              <span className="font-mono text-xs font-semibold my-1 text-muted">
-                {singleRateQuote ? f.rate(singleRateQuote.perHour) : '2.000 د.أ'}
-              </span>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleQuickStartDirect('single');
-                }}
-                className="mt-1 w-full rounded bg-blue-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-blue-700 shadow-xs active:scale-95 transition-all"
-                title="بدء مفتوح فوراً 2 Hands"
-              >
-                بدء مفتوح ⚡
-              </button>
-            </div>
-
-            {/* Multi Card */}
-            <div
-              onClick={() => setMode('multi')}
-              className={clsx(
-                'flex flex-col items-center justify-between rounded-xl border-2 p-3 transition-all cursor-pointer text-center relative shadow-xs',
-                mode === 'multi'
-                  ? 'border-purple-600 bg-purple-500/10 text-purple-700 dark:text-purple-300 ring-2 ring-purple-500/30'
-                  : 'border-line bg-surface-2 text-muted hover:border-line-strong hover:bg-surface-3',
-              )}
-            >
-              <Users className="size-6 mb-1 text-purple-600" />
-              <span className="text-sm font-black text-fg">4 Hands</span>
-              <span className="font-mono text-xs font-semibold my-1 text-muted">
-                {multiRateQuote ? f.rate(multiRateQuote.perHour) : '3.000 د.أ'}
-              </span>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleQuickStartDirect('multi');
-                }}
-                className="mt-1 w-full rounded bg-purple-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-purple-700 shadow-xs active:scale-95 transition-all"
-                title="بدء مفتوح فوراً 4 Hands"
-              >
-                بدء مفتوح ⚡
-              </button>
-            </div>
-
-            {/* GTA 6 Card */}
-            <div
-              onClick={() => setMode('gta6')}
-              className={clsx(
-                'flex flex-col items-center justify-between rounded-xl border-2 p-3 transition-all cursor-pointer text-center relative shadow-xs',
-                mode === 'gta6'
-                  ? 'border-amber-600 bg-amber-500/15 text-amber-900 dark:text-amber-100 ring-2 ring-amber-500/30'
-                  : 'border-amber-500/40 bg-amber-500/5 text-amber-700 dark:text-amber-400 hover:border-amber-500/70 hover:bg-amber-500/10',
-              )}
-            >
-              <Gamepad2 className="size-6 mb-1 text-amber-600 dark:text-amber-400" />
-              <span className="text-sm font-black text-amber-950 dark:text-amber-100">GTA 6 🚗</span>
-              <span className="font-mono text-xs font-black my-1 text-amber-700 dark:text-amber-300">
-                2.500 د.أ / س
-              </span>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleQuickStartDirect('gta6');
-                }}
-                className="mt-1 w-full rounded bg-amber-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-amber-700 shadow-xs active:scale-95 transition-all"
-                title="بدء مفتوح فوراً GTA 6"
-              >
-                بدء مفتوح ⚡
-              </button>
-            </div>
+          <div className={clsx('grid gap-2.5', modes.length > 1 && 'grid-cols-2', modes.length > 3 ? 'sm:grid-cols-4' : modes.length === 3 && 'sm:grid-cols-3')}>
+            {modes.map((m) => {
+              const look = MODE_LOOK[m] ?? MODE_LOOK.single!;
+              const q = rateNow(ctx, station, m, now);
+              return (
+                <div
+                  key={m}
+                  onClick={() => setMode(m)}
+                  className={clsx(
+                    'relative flex cursor-pointer flex-col items-center justify-between rounded-xl border-2 p-3 text-center shadow-xs transition-colors',
+                    mode === m ? look.on : 'border-line bg-surface-2 text-muted hover:border-line-strong hover:bg-surface-3',
+                  )}
+                >
+                  <look.icon className={clsx('mb-1 size-6', look.text)} />
+                  <bdi dir="ltr" className="text-sm font-black text-fg">{tk('modes', m)}</bdi>
+                  <span className="my-1 font-mono text-xs font-semibold text-muted">{q ? f.rate(q.perHour) : '—'}</span>
+                  <button
+                    type="button"
+                    data-solid
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleQuickStartDirect(m);
+                    }}
+                    className={clsx('mt-1 w-full rounded px-2 py-1.5 text-[11px] font-bold text-white shadow-xs', look.solid)}
+                    title={`بدء مفتوح فوراً ${tk('modes', m)}`}
+                  >
+                    بدء مفتوح ⚡
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </div>
 

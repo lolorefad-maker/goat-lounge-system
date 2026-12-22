@@ -15,10 +15,12 @@ export const billingPolicySchema = z.object({
   minimumMinutes: z.number().int().min(0).max(600).default(0),
   /** Billing unit: 1 = per minute, 15 = blocks of 15 minutes. */
   roundingMinutes: z.number().int().min(1).max(60).default(1),
-  roundingMode: z.enum(['up', 'nearest', 'down']).default('up'),
+  roundingMode: z.enum(['up', 'nearest', 'down', 'after']).default('up'),
   /**
    * Rounding up only: a started unit counts once more than this many minutes of it were played
    * (0 = from the first second). E.g. unit 60 + threshold 20 + minimum 60: 1:05 → 1 h, 1:21 → 2 h.
+   * Mode "after": a started unit is a whole one from this many minutes on, and is charged by the
+   * exact time before that. E.g. unit 60 + threshold 40: 0:30 → 0:30, 0:40 → 1 h, 1:45 → 2 h.
    */
   roundingThresholdMinutes: z.number().int().min(0).max(59).default(0),
   /** What a fixed (pre-booked) session pays when it ends before its planned time. */
@@ -30,8 +32,6 @@ export const billingPolicySchema = z.object({
   autoBestPackage: z.boolean().default(true),
   /** Fixed sessions show "ending soon" this many minutes before the end. */
   endingSoonMinutes: z.number().int().min(1).max(60).default(5),
-  /** End fixed sessions automatically at their planned time (otherwise they run into overtime). */
-  autoEndFixed: z.boolean().default(false),
 });
 
 export const reservationPolicySchema = z.object({

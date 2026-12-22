@@ -16,13 +16,12 @@ export function billWhatsappText(bill: Bill, opts: { shop: string; f: Fmt }): st
 
   const where = [b.stationName, b.label].filter(Boolean).join(' · ');
   if (where) lines.push(t('billWa.device', { name: where }));
-  if (b.startedAt && b.endedAt) lines.push(t('billWa.fromTo', { from: f.time(b.startedAt), to: f.time(b.endedAt) }));
 
   if (b.time) {
     const played = Math.round(b.time.playedMs / 60_000);
+    // The hours the customer pays for (40 minutes count as an hour); no "from – to".
     const billed = Math.round(b.time.billableMs / 60_000);
-    const billedNote = billed !== played ? ` · ${t('billWa.billed', { d: arabicDuration(billed) })}` : '';
-    lines.push(t('billWa.played', { d: arabicDuration(played) }) + billedNote);
+    lines.push(t('billWa.played', { d: arabicDuration(billed || played) }));
     lines.push(t('billWa.play', { amount: f.money(b.time.total) }));
   }
   for (const i of b.items.filter((x) => !x.voided)) lines.push(`${i.qty}× ${i.name}: ${f.money(i.qty * i.unitPrice)}`);

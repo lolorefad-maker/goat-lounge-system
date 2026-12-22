@@ -8,7 +8,10 @@ import { Modal } from '../../components/ui/overlays';
 import { Field, Input, Money, Num, Row, Segmented, Skeleton } from '../../components/ui/primitives';
 import { useT } from '../../i18n';
 import { ApiError, get, post } from '../../lib/api';
+import { can, useAuth } from '../../lib/auth';
+import { serverNow } from '../../lib/clock';
 import { useFmt } from '../../lib/format';
+import { ForgetButton } from '../floor/ForgetSession';
 import { useFloor, useSessionBill } from '../../lib/queries';
 import type { Bill } from '../../lib/types';
 import { PhoneField } from '../rewards/PhoneField';
@@ -40,7 +43,10 @@ function CheckoutInner({ sessionId, onClose }: { sessionId: string; onClose: () 
   const { t, lang } = useT();
   const f = useFmt();
   const floor = useFloor();
-  const sessionBill = useSessionBill(sessionId);
+  // The device keeps running until the money is confirmed; what is shown is priced at this moment.
+  const [at, setAt] = useState(() => Math.floor(serverNow()));
+  const sessionBill = useSessionBill(sessionId, at);
+  const role = useAuth((s) => s.user?.role);
   const [discountKind, setDiscountKind] = useState<'final' | 'percent' | 'amount'>('final');
   const [discountValue, setDiscountValue] = useState('');
   const [discountReason, setDiscountReason] = useState('');
@@ -115,6 +121,7 @@ function CheckoutInner({ sessionId, onClose }: { sessionId: string; onClose: () 
       customerPhone: askPhone && phoneOk ? phone.trim() : null,
       payments: due === 0 ? [] : [{ method, amount: due }],
       expectedTotal: totals.total,
+      at,
     };
     try {
       const res = await withApproval(
@@ -127,7 +134,7 @@ function CheckoutInner({ sessionId, onClose }: { sessionId: string; onClose: () 
     } catch (err) {
       if (err instanceof ApiError && err.code === 'cancelled') return;
       setError(errorMessage(err));
-      if (err instanceof ApiError && err.code === 'bill_changed') void sessionBill.refetch();
+      if (err instanceof ApiError && err.code === 'bill_changed') setAt(Math.floor(serverNow()));
     } finally {
       setBusy(false);
     }
@@ -210,6 +217,8 @@ function CheckoutInner({ sessionId, onClose }: { sessionId: string; onClose: () 
               <TriangleAlert className="size-4 shrink-0" /> {error}
             </div>
           )}
+          <div className="flex gap-2">
+          {can.manageSessions(role) && data?.paid === 0 && <ForgetButton size="xl" sessionId={sessionId} stationName={stationName ?? ''} onDone={onClose} />}
           <Button variant={due < 0 ? 'danger' : 'primary'} size="xl" block loading={busy} disabled={!totals || (askPhone && phone.trim() !== '' && !phoneOk)} onClick={confirm}>
             {due < 0 ? t('checkout.confirmRefund') : t('checkout.confirm')}
             {totals && due !== 0 && (
@@ -218,6 +227,7 @@ function CheckoutInner({ sessionId, onClose }: { sessionId: string; onClose: () 
               </span>
             )}
           </Button>
+          </div>
         </div>
       }
     >

@@ -13,6 +13,7 @@ import {
   Lock,
   LogOut,
   Moon,
+  Zap,
   Settings,
   Sun,
   UserRound,
@@ -20,20 +21,20 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { DropdownMenu } from 'radix-ui';
-import { useEffect } from 'react';
+import { Suspense, useEffect } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router';
 import { toast } from 'sonner';
 import { usePrefs, useT, type TKey } from '../../i18n';
 import { can, useAuth, type Role } from '../../lib/auth';
 import { useClockTicker, useNow } from '../../lib/clock';
 import { useFmt } from '../../lib/format';
+import { isLite, useLite } from '../../lib/lite';
 import { useFloor } from '../../lib/queries';
 import { useTimeAlerts } from '../../lib/alerts';
 import { onLiveEvent, useConn, useRealtime } from '../../lib/realtime';
 import { installAudioUnlock } from '../../lib/sound';
 import { useStockWarnings } from '../../features/cafe/products';
 import { Num } from '../ui/primitives';
-import { Backdrop } from './Backdrop';
 import { LogoMark } from './Brand';
 import { SoundToggle } from './SoundToggle';
 
@@ -63,7 +64,6 @@ export function AppShell() {
   useRealtime();
   useClockTicker();
   useControllerToasts();
-  useTimeAlerts();
   useStockWarnings();
   useEffect(() => installAudioUnlock(), []);
   const { t } = useT();
@@ -75,11 +75,10 @@ export function AppShell() {
 
   return (
     <div className="relative flex h-full min-h-0">
-      {/* GOAT logo + drifting controller shapes behind everything */}
-      <Backdrop />
+      <TimeAlerts />
 
       {/* Side navigation: a compact rail (icon above a short label) on every screen size */}
-      <aside className="no-print relative z-10 hidden w-[76px] shrink-0 flex-col border-e border-line bg-surface-1/90 backdrop-blur md:flex">
+      <aside className="no-print relative z-10 hidden w-[76px] shrink-0 flex-col border-e border-line bg-surface-1 md:flex">
         <div className="flex h-16 items-center justify-center" title={t('app.name')}>
           <LogoMark />
         </div>
@@ -105,7 +104,7 @@ export function AppShell() {
       </aside>
 
       <div className="relative z-10 flex min-w-0 flex-1 flex-col">
-        <header className="no-print flex h-16 shrink-0 items-center gap-3 border-b border-line bg-surface-1/80 px-4 backdrop-blur md:px-6">
+        <header className="no-print flex h-16 shrink-0 items-center gap-3 border-b border-line bg-surface-1 px-4 md:px-6">
           <div className="flex min-w-0 flex-1 items-center gap-3">
             <div className="md:hidden">
               <LogoMark />
@@ -152,11 +151,13 @@ export function AppShell() {
         )}
 
         <main className="min-h-0 flex-1 overflow-y-auto pb-20 md:pb-0">
-          <Outlet />
+          <Suspense fallback={null}>
+            <Outlet />
+          </Suspense>
         </main>
 
         {/* Bottom tabs on phones */}
-        <nav className="no-print fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-surface-1/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden">
+        <nav className="no-print fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-surface-1 pb-[env(safe-area-inset-bottom)] md:hidden">
           {items
             .filter((n) => n.mobile)
             .map((n) => (
@@ -179,6 +180,12 @@ export function AppShell() {
       </div>
     </div>
   );
+}
+
+/** Rings when time is up. On its own, so its tick every second does not redraw the page. */
+function TimeAlerts() {
+  useTimeAlerts();
+  return null;
 }
 
 /** "Controller 3 is charged" pops up on every device when its charge time ends. */
@@ -240,6 +247,8 @@ function UserMenu() {
   const theme = usePrefs((s) => s.theme);
   const setTheme = usePrefs((s) => s.setTheme);
   const setLang = usePrefs((s) => s.setLang);
+  const lite = useLite(isLite);
+  const setLite = useLite((s) => s.setChoice);
   const navigate = useNavigate();
   const itemCls = 'flex cursor-pointer items-center gap-3 rounded-control px-3 py-2.5 text-sm outline-none data-[highlighted]:bg-surface-2';
 
@@ -283,6 +292,11 @@ function UserMenu() {
             {theme === 'dark' ? <Sun className="size-4 text-muted" /> : <Moon className="size-4 text-muted" />}
             {theme === 'dark' ? t('common.light') : t('common.dark')}
           </DropdownMenu.Item>
+          <DropdownMenu.CheckboxItem className={itemCls} checked={lite} onCheckedChange={(v) => setLite(v === true)}>
+            <Zap className="size-4 text-muted" />
+            <span className="flex-1">{t('common.fastMode')}</span>
+            <span className="text-xs text-muted">{lite ? t('common.on') : t('common.off')}</span>
+          </DropdownMenu.CheckboxItem>
           <DropdownMenu.Item className={itemCls} onSelect={() => setLang(lang === 'ar' ? 'en' : 'ar')}>
             <Globe className="size-4 text-muted" />
             {lang === 'ar' ? 'English' : 'العربية'}

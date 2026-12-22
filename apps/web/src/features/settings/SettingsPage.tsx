@@ -304,11 +304,15 @@ function PoliciesTab({ data }: { data: SettingsBundle }) {
                 { value: 'up', label: t('settings.policy.roundUp') },
                 { value: 'nearest', label: t('settings.policy.roundNearest') },
                 { value: 'down', label: t('settings.policy.roundDown') },
+                { value: 'after', label: t('settings.policy.roundAfter') },
               ]}
             />
           </Field>
-          {s.billing.roundingMode === 'up' && s.billing.roundingMinutes > 1 && (
-            <Field label={t('settings.policy.roundingThreshold')} hint={t('settings.policy.roundingThresholdHint')} htmlFor="p-round-after">
+          {(s.billing.roundingMode === 'up' || s.billing.roundingMode === 'after') && s.billing.roundingMinutes > 1 && (
+            <Field
+              label={t(s.billing.roundingMode === 'after' ? 'settings.policy.roundingAfter' : 'settings.policy.roundingThreshold')}
+              hint={t(s.billing.roundingMode === 'after' ? 'settings.policy.roundingAfterHint' : 'settings.policy.roundingThresholdHint')}
+              htmlFor="p-round-after">
               <NumInput
                 id="p-round-after"
                 min={0}
@@ -339,7 +343,6 @@ function PoliciesTab({ data }: { data: SettingsBundle }) {
         </div>
         <div className="mt-4 flex flex-col gap-2 border-t border-line pt-4">
           <Switch checked={s.billing.autoBestPackage} onChange={(v) => set('billing', { autoBestPackage: v })} label={t('settings.policy.autoBestPackage')} />
-          <Switch checked={s.billing.autoEndFixed} onChange={(v) => set('billing', { autoEndFixed: v })} label={t('settings.policy.autoEndFixed')} />
         </div>
       </Card>
 

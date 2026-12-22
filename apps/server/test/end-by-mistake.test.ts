@@ -17,7 +17,7 @@ afterAll(async () => {
 
 const cashier = () => h.tokens.cashier;
 const start = (name: string) => h.api('POST', '/api/sessions', { stationId: station(name).id, mode: 'single', kind: 'open' }, cashier());
-const end = (id: string) => h.api('POST', `/api/sessions/${id}/action`, { type: 'end' }, cashier());
+const end = (id: string) => h.endUnpaid(id);
 
 describe('a session ended by mistake', () => {
   it('can be resumed, and the unpaid list is empty again', async () => {

@@ -3,6 +3,7 @@ import { allocate, type Minor } from './money';
 import type { BillingPolicy } from './policies';
 import {
   packageMatches,
+  pricedAs,
   quoteRate,
   rateBoundaries,
   type PricePackage,
@@ -60,6 +61,7 @@ export interface TimeBill {
 
 interface Piece {
   stationId: string;
+  priceAs: string | null;
   mode: string;
   from: number;
   to: number;
@@ -74,6 +76,11 @@ function roundMs(ms: number, unitMinutes: number, mode: BillingPolicy['roundingM
   const eps = 1e-9;
   if (mode === 'down') return Math.floor(q + eps) * unit;
   if (mode === 'nearest') return Math.round(q) * unit;
+  if (mode === 'after') {
+    // Whole unit from `threshold` on (40 minutes = an hour); the exact time before it.
+    const full = Math.floor(q + eps);
+    return ms - full * unit >= Math.max(1, thresholdMinutes * MINUTE) ? (full + 1) * unit : ms;
+  }
   const threshold = Math.min(thresholdMinutes * MINUTE, unit - 1);
   if (threshold > 0) {
     // A started unit counts only once more than `threshold` of it was played.
@@ -83,10 +90,11 @@ function roundMs(ms: number, unitMinutes: number, mode: BillingPolicy['roundingM
   return Math.ceil(q - eps) * unit;
 }
 
-function station(ctx: BillingContext, id: string): StationInfo {
-  const s = ctx.stations[id];
-  if (!s) throw new DomainError('unknown_station', `Unknown station ${id}`);
-  return s;
+/** The station whose prices apply: its own, or the VIP one it is priced as. */
+function station(ctx: BillingContext, seg: { stationId: string; priceAs?: string | null }): StationInfo {
+  const s = ctx.stations[seg.stationId];
+  if (!s) throw new DomainError('unknown_station', `Unknown station ${seg.stationId}`);
+  return pricedAs(ctx.stations, s, seg.priceAs);
 }
 
 function buildPieces(timeline: SessionTimeline, ctx: BillingContext, asOf: number): Piece[] {
@@ -96,7 +104,7 @@ function buildPieces(timeline: SessionTimeline, ctx: BillingContext, asOf: numbe
     const start = seg.startedAt;
     const end = Math.min(seg.endedAt ?? asOf, asOf);
     if (end <= start) continue;
-    const st = station(ctx, seg.stationId);
+    const st = station(ctx, seg);
     const cuts = [start, ...rateBoundaries(ctx.rules, start, end, ctx.tz), end];
     for (let i = 0; i < cuts.length - 1; i++) {
       const from = cuts[i]!;
@@ -104,6 +112,7 @@ function buildPieces(timeline: SessionTimeline, ctx: BillingContext, asOf: numbe
       const q = quoteRate(ctx.rules, st, seg.mode, from, ctx.tz);
       const piece: Piece = {
         stationId: seg.stationId,
+        priceAs: seg.priceAs ?? null,
         mode: seg.mode,
         from,
         to,
@@ -117,6 +126,7 @@ function buildPieces(timeline: SessionTimeline, ctx: BillingContext, asOf: numbe
         prev.to === piece.from &&
         prev.stationId === piece.stationId &&
         prev.mode === piece.mode &&
+        prev.priceAs === piece.priceAs &&
         prev.perHour === piece.perHour &&
         prev.baseRuleId === piece.baseRuleId &&
         prev.percentRuleId === piece.percentRuleId
@@ -158,8 +168,8 @@ export function computeTimeBill(timeline: SessionTimeline, ctx: BillingContext, 
   const ended = !!last && last.endedAt !== null && last.endedAt <= asOf;
   const cur = currentSegment(timeline.segments);
 
-  const quoteFor = (seg: { stationId: string; mode: string }, t: number) =>
-    quoteRate(ctx.rules, station(ctx, seg.stationId), seg.mode, t, ctx.tz);
+  const quoteFor = (seg: { stationId: string; mode: string; priceAs?: string | null }, t: number) =>
+    quoteRate(ctx.rules, station(ctx, seg), seg.mode, t, ctx.tz);
 
   // Rate used for time beyond what was actually played (minimums, rounding up, early-end fill).
   const lastPiece = pieces.at(-1);
@@ -230,7 +240,7 @@ export function computeTimeBill(timeline: SessionTimeline, ctx: BillingContext, 
   } else if (p.autoBestPackage && pieces.length > 0) {
     for (const pk of ctx.packages) {
       if (!pk.active) continue;
-      if (!pieces.every((x) => packageMatches(pk, station(ctx, x.stationId), x.mode))) continue;
+      if (!pieces.every((x) => packageMatches(pk, station(ctx, x), x.mode))) continue;
       const candidate = withPackage(pk);
       if (candidate < total) {
         total = candidate;

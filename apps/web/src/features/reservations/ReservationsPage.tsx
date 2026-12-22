@@ -1,4 +1,4 @@
-import { businessDayOf, businessDayRange, evaluateCancellation, parseMoney } from '@lounge/core';
+import { businessDayOf, businessDayRange, evaluateCancellation, parseMoney, playModes } from '@lounge/core';
 import { clsx } from 'clsx';
 import { CalendarClock, CalendarPlus, ChevronLeft, ChevronRight, Phone, UserRound } from 'lucide-react';
 import { DateTime } from 'luxon';
@@ -12,6 +12,7 @@ import { EmptyState, Field, Input, Money, Num, Row, Segmented, Select, Skeleton 
 import { useT } from '../../i18n';
 import { post } from '../../lib/api';
 import { useNow } from '../../lib/clock';
+import { isVip } from '../../lib/live';
 import { isolate, useFmt } from '../../lib/format';
 import { useFloor, useReservations } from '../../lib/queries';
 import type { Floor, Reservation } from '../../lib/types';
@@ -128,7 +129,7 @@ function Timeline({ floor, list, start, now, onOpen }: { floor: Floor; list: Res
               <div className="sticky start-0 z-10 flex w-40 shrink-0 items-center gap-2 border-e border-line bg-surface-1 px-3">
                 <TypeIcon type={s.type} className="size-4 text-muted" />
                 <span className="num text-sm font-medium">{s.name}</span>
-                {s.tier === 'vip' && <VipBadge />}
+                {isVip(s) && <VipBadge />}
               </div>
               <div className="relative flex-1">
                 {hours.map((h, i) => (
@@ -245,7 +246,7 @@ export function NewReservation({
     if (day) setDate(day);
   }, [day]);
   useEffect(() => {
-    if (station && !station.modes.includes(mode)) setMode(station.modes[0] ?? 'single');
+    if (station && !playModes(station.modes).includes(mode)) setMode(station.modes[0] ?? 'single');
   }, [station, mode]);
 
   const depositMinor = deposit ? parseMoney(deposit, f.decimals) : null;
@@ -331,7 +332,7 @@ export function NewReservation({
         </Field>
         {station && station.modes.length > 1 && (
           <Field label={t('start.mode')} className="sm:col-span-2">
-            <Segmented value={mode} onChange={setMode} options={station.modes.map((m) => ({ value: m, label: tk('modes', m) }))} />
+            <Segmented value={mode} onChange={setMode} options={playModes(station.modes).map((m) => ({ value: m, label: tk('modes', m) }))} />
           </Field>
         )}
         <Field label={t('reservations.deposit')} htmlFor="r-deposit">

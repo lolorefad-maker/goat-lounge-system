@@ -1,0 +1,113 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createHarness, type Json } from './harness';
+
+/** Owner's rules of 2026-12-22: pay or cancel, VIP typed on the floor, 3 Hands. */
+let h: Awaited<ReturnType<typeof createHarness>>;
+let station: (name: string) => Json;
+beforeAll(async () => {
+  h = await createHarness('2026-09-25T15:00:00Z');
+  const floor = await h.floor();
+  station = (name) => floor.stations.find((s: Json) => s.name === name);
+}, 60_000);
+afterAll(async () => {
+  await h?.close();
+});
+const start = async (name: string, mode = 'single') => h.api('POST', '/api/sessions', { stationId: station(name).id, mode, kind: 'open' }, h.tokens.cashier);
+const bill = async (id: string, at?: number) => (await h.api('GET', `/api/sessions/${id}/bill${at ? `?at=${at}` : ''}`, undefined, h.tokens.cashier)).json;
+const onFloor = async (id: string) => (await h.floor()).sessions.find((s: Json) => s.id === id);
+
+describe('pay or cancel', () => {
+  it('a device cannot be ended without paying', async () => {
+    const s = (await start('PS-01')).json.id;
+    h.advance(30);
+    expect((await h.api('POST', `/api/sessions/${s}/action`, { type: 'end' }, h.tokens.cashier)).json.code).toBe('pay_or_cancel');
+    expect((await onFloor(s)).status).toBe('running');
+
+    // The pay window keeps the amount it opened with, even if the customer takes 5 minutes to pay.
+    const at = h.now();
+    const shown = await bill(s, at);
+    h.advance(5);
+    expect((await bill(s, at)).totals.total).toBe(shown.totals.total);
+    const paid = await h.api('POST', `/api/sessions/${s}/checkout`, { at, payments: [{ method: 'cash', amount: shown.totals.due }], expectedTotal: shown.totals.total }, h.tokens.cashier);
+    expect(paid.status).toBe(200);
+    expect(await onFloor(s)).toBeUndefined();
+
+    // Forgotten open for longer than 10 minutes: the clock counts again.
+    const s2 = (await start('PS-01')).json.id;
+    h.advance(30);
+    const old = h.now();
+    const before = await bill(s2, old);
+    h.advance(11);
+    expect((await bill(s2, old)).totals.total).toBeGreaterThan(before.totals.total);
+    await h.api('POST', `/api/sessions/${s2}/void`, { reason: 'تنظيف' }, h.tokens.manager);
+  });
+
+  it('cancelling also cancels its drinks and returns them to the stock; the cashier needs the manager', async () => {
+    const s = (await start('PS-02')).json.id;
+    const pepsi = async () => (await h.api('GET', '/api/stock', undefined, h.tokens.manager)).json.find((p: Json) => p.name === 'بيبسي');
+    const p = await pepsi();
+    await h.api('POST', '/api/orders', { sessionId: s, items: [{ productId: p.id, qty: 2 }] }, h.tokens.cashier);
+    expect((await pepsi()).stockQty).toBe(p.stockQty - 2);
+    expect((await h.api('POST', `/api/sessions/${s}/void`, { reason: 'ما دفع' }, h.tokens.manager)).json.code).toBe('session_has_charges');
+    expect((await h.api('POST', `/api/sessions/${s}/void`, { reason: 'ما دفع', withItems: true }, h.tokens.cashier)).json.code).toBe('approval_required');
+    expect((await h.api('POST', `/api/sessions/${s}/void`, { reason: 'ما دفع', withItems: true, approvalPin: h.pin('manager') }, h.tokens.cashier)).status).toBe(200);
+    expect((await pepsi()).stockQty).toBe(p.stockQty);
+    expect(await onFloor(s)).toBeUndefined();
+  });
+
+  it('never when money was taken on it', async () => {
+    const s = (await start('PS-02')).json.id;
+    h.advance(10);
+    await h.api('POST', `/api/sessions/${s}/payments`, { method: 'cash', amount: 500 }, h.tokens.cashier);
+    expect((await h.api('POST', `/api/sessions/${s}/void`, { reason: 'ما دفع', withItems: true }, h.tokens.manager)).json.code).toBe('session_has_charges');
+  });
+});
+
+describe('VIP typed on the floor', () => {
+  const name = (st: string, n: string, token = h.tokens.cashier) => h.api('POST', `/api/stations/${station(st).id}/name`, { name: n }, token);
+
+  it('changes the price of a device someone is on, and back', async () => {
+    // The device has its own price, as the shop sets them.
+    await h.api('POST', '/api/settings/rules', { name: 'PS-05', priority: 10, active: true, match: { stationIds: [station('PS-05').id], modes: ['single'] }, effect: { kind: 'rate', perHour: 1500 } }, h.tokens.owner);
+    const s = (await start('PS-05')).json.id;
+    h.advance(60);
+    expect((await bill(s)).time.total).toBe(1500);
+    const r = await name('PS-05', 'vip 2');
+    expect(r.json.priceAs).toBe(station('VIP-2').id);
+    expect((await bill(s)).time.total).toBe(4000);
+    expect((await name('PS-05', 'جهاز 5')).json.priceAs).toBeNull();
+    expect((await bill(s)).time.total).toBe(1500);
+    await h.api('POST', `/api/sessions/${s}/void`, { reason: 'تنظيف' }, h.tokens.manager);
+  });
+
+  it('typed before starting: VIP from the first minute, kept by a pause, dropped on another device', async () => {
+    await name('PS-06', 'في اي بي');
+    expect((await h.floor()).stations.find((x: Json) => x.name === 'PS-06').priceAs).toBe(station('VIP-1').id);
+    const s = (await start('PS-06')).json.id;
+    const act = (body: Json) => h.api('POST', `/api/sessions/${s}/action`, body, h.tokens.cashier);
+    await act({ type: 'pause' });
+    await act({ type: 'resume' });
+    h.advance(60);
+    expect((await bill(s)).time.total).toBe(4000);
+    await act({ type: 'transfer', stationId: station('PS-07').id });
+    h.advance(60);
+    expect((await bill(s)).time.total).toBe(6000);
+    await h.api('POST', `/api/sessions/${s}/void`, { reason: 'تنظيف' }, h.tokens.manager);
+  });
+
+  it('ends with the day, but not for whoever is still playing', async () => {
+    const s = (await start('PS-06')).json.id;
+    h.advance(60);
+    expect((await h.api('POST', '/api/days/close', {}, h.tokens.manager)).status).toBe(200);
+    expect((await h.floor()).stations.find((x: Json) => x.name === 'PS-06').priceAs).toBeNull();
+    expect((await bill(s)).time.total).toBe(4000);
+  });
+});
+
+it('3 Hands and GTA 6 can be played on any 2/4 Hands device', async () => {
+  const s = (await start('PS-09', 'triple')).json.id;
+  h.advance(60);
+  expect((await bill(s)).time.total).toBe(2500); // between 2.000 and 3.000
+  expect((await h.api('POST', `/api/sessions/${s}/action`, { type: 'mode', mode: 'gta6' }, h.tokens.cashier)).status).toBe(200);
+  expect((await h.api('POST', '/api/sessions', { stationId: station('VR-1').id, mode: 'triple', kind: 'open' }, h.tokens.cashier)).json.code).toBe('invalid_mode');
+});

@@ -34,7 +34,7 @@ import { buildDayReport } from './days';
 import { insertOrder, orderItemsInput } from './orders';
 import { pushPoints } from './pointsLink';
 import { customerForPhone, earnReward, rewardDiscount, useReward } from './rewards';
-import { sessionItems } from './sessions';
+import { payMoment, sessionItems } from './sessions';
 
 const paymentInput = z.object({
   method: z.enum(['cash', 'card']),
@@ -55,6 +55,8 @@ const baseCheckout = {
 
 export const checkoutSessionInput = z.object({
   ...baseCheckout,
+  /** When the "pay" window was opened: a running session ends and is priced at that moment. */
+  at: z.number().int().nullish(),
   /** A device checked out without a number: register it now so a long session still earns its free hour. */
   customerPhone: z.string().trim().max(30).nullish(),
   /** Take this customer's free hour off the bill (instead of a hand-made discount). */
@@ -289,12 +291,13 @@ export async function checkoutSession(ctx: AppContext, actor: Actor, sessionId: 
 
     // "End & pay" in one step.
     if (s.status === 'running') {
+      const end = payMoment((await loadSegments(tx, [s.id])).get(s.id) ?? [], now, input.at);
       await tx
         .update(segments)
-        .set({ endedAt: new Date(now) })
+        .set({ endedAt: new Date(end) })
         .where(and(eq(segments.sessionId, s.id), isNull(segments.endedAt)));
-      await tx.update(sessions).set({ status: 'ended', endedAt: new Date(now), updatedAt: new Date(now) }).where(eq(sessions.id, s.id));
-      s = { ...s, status: 'ended', endedAt: new Date(now) };
+      await tx.update(sessions).set({ status: 'ended', endedAt: new Date(end), updatedAt: new Date(now) }).where(eq(sessions.id, s.id));
+      s = { ...s, status: 'ended', endedAt: new Date(end) };
       await record({ type: 'session.ended', entity: 'session', entityId: s.id, payload: { viaCheckout: true } });
       await returnStationControllers(tx, record, branch, s.stationId, now, s.id);
     }

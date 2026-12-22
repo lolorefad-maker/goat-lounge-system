@@ -83,14 +83,6 @@ export function LoginPage() {
 
   return (
     <div className="relative flex min-h-full flex-col items-center justify-center overflow-hidden px-4 py-10">
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-0 opacity-60"
-        style={{
-          background:
-            'radial-gradient(60rem 30rem at 50% -10%, color-mix(in oklab, var(--accent) 22%, transparent), transparent 70%), radial-gradient(40rem 24rem at 90% 110%, color-mix(in oklab, var(--accent-strong) 16%, transparent), transparent 70%)',
-        }}
-      />
       <div className="absolute end-4 top-4 flex gap-2">
         <Button variant="ghost" size="icon" onClick={() => setLang(lang === 'ar' ? 'en' : 'ar')} aria-label={t('common.language')}>
           <Globe className="size-5" />
@@ -137,7 +129,7 @@ export function LoginPage() {
                   setPin('');
                   setError(null);
                 }}
-                className="group flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface-1/80 p-5 backdrop-blur transition-all hover:-translate-y-0.5 hover:border-line-strong hover:bg-surface-2 hover:shadow-[var(--shadow-float)]"
+                className="group flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface-1 p-5 transition-all hover:-translate-y-0.5 hover:border-line-strong hover:bg-surface-2 hover:shadow-[var(--shadow-float)]"
               >
                 <span
                   className={clsx(

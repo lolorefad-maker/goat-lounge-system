@@ -2,7 +2,9 @@ import { buildApp } from '../src/app';
 import type { Config } from '../src/config';
 import { Bus, type AppContext, type DomainEvent } from '../src/context';
 import { openDatabase } from '../src/db';
+import { branches } from '../src/db/schema';
 import { DEMO_STAFF, seedIfEmpty } from '../src/seed';
+import { sessionAction } from '../src/services/sessions';
 
 export type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -73,6 +75,13 @@ export async function createHarness(startIso: string, overrides: Partial<Config>
       t += minutes * 60_000;
     },
     now: () => t,
+    /** An ended, unpaid session as older versions left them (the API no longer makes any). */
+    endUnpaid: async (id: string) => {
+      const u = staff.find((x) => x.role === 'cashier');
+      const [b] = await database.db.select({ orgId: branches.orgId }).from(branches);
+      await sessionAction(ctx, { id: u.id, orgId: b!.orgId, branchId, role: 'cashier', name: u.name }, id, { type: 'end' });
+      return { status: 200 };
+    },
     floor: async (role = 'cashier') => (await api('GET', '/api/floor', undefined, tokens[role])).json as Json,
     close: async () => {
       await app.close();

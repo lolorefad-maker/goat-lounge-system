@@ -135,6 +135,19 @@ var pricePackageSchema = z.object({
   active: z.boolean().default(true),
   match: packageMatchSchema.prefault({})
 });
+var THREE_HANDS = "triple";
+var PRICE_AS_VIP_TIER = "tier:vip";
+var isVipName = (name) => /v\s*\.?\s*i\s*\.?\s*p/i.test(name) || /[فڤ]ي\s*[اآأإ]ي\s*[بپ]ي/.test(name);
+function pricedAs(stations2, s, priceAs) {
+  if (!priceAs) return s;
+  if (priceAs === PRICE_AS_VIP_TIER) return { id: "", type: s.type, tier: "vip" };
+  return stations2[priceAs] ?? s;
+}
+function playModes(modes) {
+  if (!modes.includes("single") || !modes.includes("multi") || modes.includes(THREE_HANDS)) return [...modes];
+  return modes.flatMap((m) => m === "multi" ? [THREE_HANDS, m] : [m]);
+}
+var offersMode = (modes, mode) => playModes(modes).includes(mode) || mode === "gta6" && (modes.includes("single") || modes.includes("multi"));
 var inList = (list, v) => !list || list.length === 0 || list.includes(v);
 function specificity(m) {
   let n = 0;
@@ -155,6 +168,7 @@ function ruleAppliesAt(rule, station2, mode, t, tz) {
   if (!inList(m.modes, mode)) return false;
   if (m.startsAt != null && t < m.startsAt) return false;
   if (m.endsAt != null && t >= m.endsAt) return false;
+  if (!m.timeFrom && !m.timeTo && !m.daysOfWeek?.length && !m.dateFrom && !m.dateTo) return true;
   const dt = toLocal(t, tz);
   let anchor = dt;
   if (m.timeFrom || m.timeTo) {
@@ -182,12 +196,23 @@ function pickTop(rules) {
 }
 function quoteRate(rules, station2, mode, t, tz) {
   const applicable = rules.filter((r) => r.active && ruleAppliesAt(r, station2, mode, t, tz));
-  const base = pickTop(applicable.filter((r) => r.effect.kind === "rate"));
+  let rates = applicable.filter((r) => r.effect.kind === "rate");
+  if (mode === THREE_HANDS) rates = rates.filter((r) => r.match.modes?.includes(THREE_HANDS));
+  const base = pickTop(rates);
   if (base && base.effect.kind === "rate") {
     const pct = pickTop(applicable.filter((r) => r.effect.kind === "percent"));
     let perHour = base.effect.perHour;
     if (pct && pct.effect.kind === "percent") perHour = perHour * (1 + pct.effect.percent / 100);
     return { perHour: Math.max(0, perHour), baseRuleId: base.id, percentRuleId: pct?.id ?? null };
+  }
+  return builtInRate(rules, station2, mode, t, tz);
+}
+function builtInRate(rules, station2, mode, t, tz) {
+  if (mode === THREE_HANDS) {
+    const two = quoteRate(rules, station2, "single", t, tz);
+    const four = quoteRate(rules, station2, "multi", t, tz);
+    if (two && four) return { ...two, perHour: (two.perHour + four.perHour) / 2 };
+    return two ?? four;
   }
   if (mode === "gta6") {
     return { perHour: 2500, baseRuleId: "gta6_fixed", percentRuleId: null };
@@ -197,8 +222,11 @@ function quoteRate(rules, station2, mode, t, tz) {
 function rateBoundaries(rules, a, b, tz) {
   if (b <= a) return [];
   const edges = /* @__PURE__ */ new Set([0]);
+  let calendar = false;
   for (const r of rules) {
     if (!r.active) continue;
+    const m = r.match;
+    if (m.timeFrom || m.timeTo || m.daysOfWeek?.length || m.dateFrom || m.dateTo) calendar = true;
     if (r.match.timeFrom) edges.add(parseHHmm(r.match.timeFrom) % 1440);
     if (r.match.timeTo) edges.add(parseHHmm(r.match.timeTo) % 1440);
   }
@@ -207,6 +235,7 @@ function rateBoundaries(rules, a, b, tz) {
     if (!r.active) continue;
     for (const edge of [r.match.startsAt, r.match.endsAt]) if (edge != null && edge > a && edge < b) out.add(edge);
   }
+  if (!calendar) return [...out].sort((x, y) => x - y);
   let day = toLocal(a, tz).startOf("day");
   while (day.toMillis() < b) {
     for (const minutes of edges) {
@@ -244,7 +273,7 @@ function planAction(segments2, action, now) {
       return { close, open: next({ mode: action.mode }) };
     case "transfer":
       if (action.stationId === cur.stationId) throw new DomainError("same_station", "Session is already on this station");
-      return { close, open: next({ stationId: action.stationId }) };
+      return { close, open: next({ stationId: action.stationId, priceAs: null }) };
     case "end":
       return { close, open: null };
   }
@@ -260,19 +289,6 @@ function playedAndPaused(segments2, asOf) {
   }
   return { playedMs, pausedMs };
 }
-function liveState(timeline, asOf, endingSoonMinutes) {
-  const { playedMs, pausedMs } = playedAndPaused(timeline.segments, asOf);
-  const cur = currentSegment(timeline.segments);
-  const remainingMs = timeline.kind === "fixed" && timeline.plannedMinutes != null ? timeline.plannedMinutes * MINUTE - playedMs : null;
-  const overtimeMs = remainingMs != null && remainingMs < 0 ? -remainingMs : 0;
-  let status;
-  if (!cur) status = "ended";
-  else if (cur.paused) status = "paused";
-  else if (remainingMs != null && remainingMs <= 0) status = "overtime";
-  else if (remainingMs != null && remainingMs <= endingSoonMinutes * MINUTE) status = "ending";
-  else status = "active";
-  return { status, playedMs, pausedMs, remainingMs, overtimeMs };
-}
 
 // ../../packages/core/src/billing.ts
 function roundMs(ms, unitMinutes, mode, thresholdMinutes = 0) {
@@ -281,6 +297,10 @@ function roundMs(ms, unitMinutes, mode, thresholdMinutes = 0) {
   const eps = 1e-9;
   if (mode === "down") return Math.floor(q + eps) * unit;
   if (mode === "nearest") return Math.round(q) * unit;
+  if (mode === "after") {
+    const full = Math.floor(q + eps);
+    return ms - full * unit >= Math.max(1, thresholdMinutes * MINUTE) ? (full + 1) * unit : ms;
+  }
   const threshold = Math.min(thresholdMinutes * MINUTE, unit - 1);
   if (threshold > 0) {
     const full = Math.floor(q + eps);
@@ -288,10 +308,10 @@ function roundMs(ms, unitMinutes, mode, thresholdMinutes = 0) {
   }
   return Math.ceil(q - eps) * unit;
 }
-function station(ctx2, id) {
-  const s = ctx2.stations[id];
-  if (!s) throw new DomainError("unknown_station", `Unknown station ${id}`);
-  return s;
+function station(ctx2, seg) {
+  const s = ctx2.stations[seg.stationId];
+  if (!s) throw new DomainError("unknown_station", `Unknown station ${seg.stationId}`);
+  return pricedAs(ctx2.stations, s, seg.priceAs);
 }
 function buildPieces(timeline, ctx2, asOf) {
   const pieces = [];
@@ -300,7 +320,7 @@ function buildPieces(timeline, ctx2, asOf) {
     const start = seg.startedAt;
     const end = Math.min(seg.endedAt ?? asOf, asOf);
     if (end <= start) continue;
-    const st = station(ctx2, seg.stationId);
+    const st = station(ctx2, seg);
     const cuts = [start, ...rateBoundaries(ctx2.rules, start, end, ctx2.tz), end];
     for (let i = 0; i < cuts.length - 1; i++) {
       const from = cuts[i];
@@ -308,6 +328,7 @@ function buildPieces(timeline, ctx2, asOf) {
       const q = quoteRate(ctx2.rules, st, seg.mode, from, ctx2.tz);
       const piece = {
         stationId: seg.stationId,
+        priceAs: seg.priceAs ?? null,
         mode: seg.mode,
         from,
         to,
@@ -316,7 +337,7 @@ function buildPieces(timeline, ctx2, asOf) {
         percentRuleId: q?.percentRuleId ?? null
       };
       const prev = pieces.at(-1);
-      if (prev && prev.to === piece.from && prev.stationId === piece.stationId && prev.mode === piece.mode && prev.perHour === piece.perHour && prev.baseRuleId === piece.baseRuleId && prev.percentRuleId === piece.percentRuleId) {
+      if (prev && prev.to === piece.from && prev.stationId === piece.stationId && prev.mode === piece.mode && prev.priceAs === piece.priceAs && prev.perHour === piece.perHour && prev.baseRuleId === piece.baseRuleId && prev.percentRuleId === piece.percentRuleId) {
         prev.to = piece.to;
       } else {
         pieces.push(piece);
@@ -346,7 +367,7 @@ function computeTimeBill(timeline, ctx2, asOf) {
   const last = timeline.segments.at(-1);
   const ended = !!last && last.endedAt !== null && last.endedAt <= asOf;
   const cur = currentSegment(timeline.segments);
-  const quoteFor = (seg, t) => quoteRate(ctx2.rules, station(ctx2, seg.stationId), seg.mode, t, ctx2.tz);
+  const quoteFor = (seg, t) => quoteRate(ctx2.rules, station(ctx2, seg), seg.mode, t, ctx2.tz);
   const lastPiece = pieces.at(-1);
   let tailRate = lastPiece?.perHour ?? null;
   if (tailRate == null && last) tailRate = quoteFor(last, Math.min(last.endedAt ?? asOf, asOf))?.perHour ?? null;
@@ -404,7 +425,7 @@ function computeTimeBill(timeline, ctx2, asOf) {
   } else if (p.autoBestPackage && pieces.length > 0) {
     for (const pk of ctx2.packages) {
       if (!pk.active) continue;
-      if (!pieces.every((x) => packageMatches(pk, station(ctx2, x.stationId), x.mode))) continue;
+      if (!pieces.every((x) => packageMatches(pk, station(ctx2, x), x.mode))) continue;
       const candidate = withPackage(pk);
       if (candidate < total) {
         total = candidate;
@@ -487,10 +508,12 @@ var billingPolicySchema = z2.object({
   minimumMinutes: z2.number().int().min(0).max(600).default(0),
   /** Billing unit: 1 = per minute, 15 = blocks of 15 minutes. */
   roundingMinutes: z2.number().int().min(1).max(60).default(1),
-  roundingMode: z2.enum(["up", "nearest", "down"]).default("up"),
+  roundingMode: z2.enum(["up", "nearest", "down", "after"]).default("up"),
   /**
    * Rounding up only: a started unit counts once more than this many minutes of it were played
    * (0 = from the first second). E.g. unit 60 + threshold 20 + minimum 60: 1:05 → 1 h, 1:21 → 2 h.
+   * Mode "after": a started unit is a whole one from this many minutes on, and is charged by the
+   * exact time before that. E.g. unit 60 + threshold 40: 0:30 → 0:30, 0:40 → 1 h, 1:45 → 2 h.
    */
   roundingThresholdMinutes: z2.number().int().min(0).max(59).default(0),
   /** What a fixed (pre-booked) session pays when it ends before its planned time. */
@@ -501,9 +524,7 @@ var billingPolicySchema = z2.object({
   /** Automatically apply a package when it is cheaper than the hourly price. */
   autoBestPackage: z2.boolean().default(true),
   /** Fixed sessions show "ending soon" this many minutes before the end. */
-  endingSoonMinutes: z2.number().int().min(1).max(60).default(5),
-  /** End fixed sessions automatically at their planned time (otherwise they run into overtime). */
-  autoEndFixed: z2.boolean().default(false)
+  endingSoonMinutes: z2.number().int().min(1).max(60).default(5)
 });
 var reservationPolicySchema = z2.object({
   /** Cancelling at least this long before the start is free. */
@@ -622,9 +643,9 @@ function earnsReward(playedMs, afterMinutes) {
 }
 
 // src/app.ts
-import { and as and21, desc as desc5, eq as eq21, inArray as inArray15, isNull as isNull9, or as or4, sql as sql8 } from "drizzle-orm";
+import { and as and21, desc as desc5, eq as eq21, inArray as inArray15, isNull as isNull10, or as or4, sql as sql8 } from "drizzle-orm";
 import Fastify from "fastify";
-import { z as z18, ZodError } from "zod";
+import { z as z19, ZodError } from "zod";
 
 // src/db/schema.ts
 var schema_exports = {};
@@ -723,6 +744,9 @@ var stations = pgTable(
     /** Hardware control config (smart plug / TV) — Phase 3. */
     device: jsonb("device").$type(),
     active: boolean("active").notNull().default(true),
+    /** Named "VIP" on the floor today: priced as this VIP station (or 'tier:vip') while `priceAsDay` is the open day. */
+    priceAs: text("price_as"),
+    priceAsDay: text("price_as_day"),
     /** "Deleted" by the owner: gone from every list, kept so past sessions and bills keep its name. */
     archivedAt: ts("archived_at"),
     createdAt: createdAt(),
@@ -815,7 +839,9 @@ var segments = pgTable(
     mode: text("mode").notNull(),
     paused: boolean("paused").notNull().default(false),
     startedAt: ts("started_at").notNull(),
-    endedAt: ts("ended_at")
+    endedAt: ts("ended_at"),
+    /** Priced as another (VIP) station; null = the station's own prices. */
+    priceAs: text("price_as")
   },
   (t) => [index("segments_session_idx").on(t.sessionId)]
 );
@@ -1283,7 +1309,8 @@ function toTimeline(s, segs) {
       mode: g.mode,
       paused: g.paused,
       startedAt: g.startedAt.getTime(),
-      endedAt: g.endedAt ? g.endedAt.getTime() : null
+      endedAt: g.endedAt ? g.endedAt.getTime() : null,
+      priceAs: g.priceAs
     }))
   };
 }
@@ -1519,8 +1546,8 @@ function pushPoints(ctx2, p) {
 }
 
 // src/services/checkout.ts
-import { and as and12, desc as desc3, eq as eq12, inArray as inArray8, isNull as isNull4, lt as lt4, or as or2, sql as sql4 } from "drizzle-orm";
-import { z as z10 } from "zod";
+import { and as and12, desc as desc3, eq as eq12, inArray as inArray8, isNull as isNull5, lt as lt4, or as or2, sql as sql4 } from "drizzle-orm";
+import { z as z11 } from "zod";
 
 // src/services/carries.ts
 import { and as and4, eq as eq4, inArray as inArray2, lt } from "drizzle-orm";
@@ -1589,11 +1616,12 @@ async function carriesOnDays(q, branchId, days) {
 }
 
 // src/services/controllers.ts
-import { and as and6, asc as asc4, eq as eq6, inArray as inArray4, lte, max } from "drizzle-orm";
-import { z as z5 } from "zod";
+import { and as and6, asc as asc5, eq as eq6, inArray as inArray4, lte, max } from "drizzle-orm";
+import { z as z6 } from "zod";
 
 // src/services/stations.ts
-import { and as and5, eq as eq5, inArray as inArray3 } from "drizzle-orm";
+import { and as and5, asc as asc4, eq as eq5, inArray as inArray3, isNull as isNull2 } from "drizzle-orm";
+import { z as z5 } from "zod";
 async function getStation(q, branchId, id) {
   const [s] = await q.select().from(stations).where(and5(eq5(stations.id, id), eq5(stations.branchId, branchId)));
   if (!s) throw notFound("station");
@@ -1602,7 +1630,7 @@ async function getStation(q, branchId, id) {
 function assertUsable(st, mode) {
   if (!st.active) throw new DomainError("station_inactive", "Station is not active");
   if (st.maintenance) throw new DomainError("station_maintenance", "Station is under maintenance");
-  if (mode && !st.modes.includes(mode)) throw new DomainError("invalid_mode", `Station does not offer mode "${mode}"`, { mode });
+  if (mode && !offersMode(st.modes, mode)) throw new DomainError("invalid_mode", `Station does not offer mode "${mode}"`, { mode });
 }
 async function assertFree(q, stationId) {
   const [busy] = await q.select({ id: sessions.id }).from(sessions).where(and5(eq5(sessions.stationId, stationId), eq5(sessions.status, "running")));
@@ -1624,14 +1652,45 @@ async function holdingReservation(q, branch, stationId, now) {
     )
   ) ?? null;
 }
+var squash = (s) => s.toLowerCase().replace(/[\s._-]+/g, "");
+async function vipPricing(q, st, name, now) {
+  const others = (await q.select().from(stations).where(and5(eq5(stations.branchId, st.branchId), eq5(stations.type, st.type), isNull2(stations.archivedAt))).orderBy(asc4(stations.sort), asc4(stations.name))).filter((s) => s.id !== st.id && (s.tier === "vip" || isVipName(s.name)));
+  const vip = others.find((s) => squash(s.name) === squash(name)) ?? others[0];
+  if (vip) return vip.id;
+  const rules = await q.select().from(pricingRules).where(and5(eq5(pricingRules.branchId, st.branchId), eq5(pricingRules.active, true)));
+  const has = rules.some((r) => {
+    const m = r.match;
+    return r.effect.kind === "rate" && m.tiers?.includes("vip") && (m.endsAt == null || m.endsAt > now);
+  });
+  if (!has) throw new DomainError("no_vip_price", "No VIP price is set");
+  return PRICE_AS_VIP_TIER;
+}
+var stationNameInput = z5.object({ name: z5.string().trim().max(80) });
+async function nameStation(ctx2, actor, id, raw) {
+  const { name } = stationNameInput.parse(raw);
+  return mutate(ctx2, actor, async (tx, record) => {
+    const now = ctx2.clock.now();
+    const branch = await getBranch(tx, actor.branchId);
+    const st = await getStation(tx, branch.id, id);
+    const day = await currentDay(tx, branch, now);
+    const before = st.priceAsDay === day ? st.priceAs : null;
+    const priceAs = isVipName(name) && st.tier !== "vip" && !isVipName(st.name) ? await vipPricing(tx, st, name, now) : null;
+    await tx.update(stations).set({ priceAs, priceAsDay: priceAs ? day : null, updatedAt: new Date(now) }).where(eq5(stations.id, id));
+    const [running] = await tx.select({ id: sessions.id }).from(sessions).where(and5(eq5(sessions.stationId, id), eq5(sessions.status, "running")));
+    if (running) await tx.update(segments).set({ priceAs }).where(and5(eq5(segments.sessionId, running.id), eq5(segments.stationId, id)));
+    if (before !== priceAs) await record({ type: "station.price_as", entity: "station", entityId: id, payload: { name, priceAs, sessionId: running?.id ?? null } });
+    return { id, priceAs };
+  });
+}
+var activePriceAs = (st, day) => st.priceAsDay === day ? st.priceAs : null;
 
 // src/services/controllers.ts
-var addControllersInput = z5.object({ count: z5.number().int().min(1).max(50) });
-var chargeInput = z5.object({ minutes: z5.number().int().min(5).max(24 * 60).optional() });
-var assignInput = z5.object({ stationId: z5.uuid().nullable() });
-var brokenInput = z5.object({ broken: z5.boolean(), note: z5.string().trim().max(200).nullish() });
+var addControllersInput = z6.object({ count: z6.number().int().min(1).max(50) });
+var chargeInput = z6.object({ minutes: z6.number().int().min(5).max(24 * 60).optional() });
+var assignInput = z6.object({ stationId: z6.uuid().nullable() });
+var brokenInput = z6.object({ broken: z6.boolean(), note: z6.string().trim().max(200).nullish() });
 async function listControllers(q, branchId) {
-  return q.select().from(controllers).where(and6(eq6(controllers.branchId, branchId), eq6(controllers.active, true))).orderBy(asc4(controllers.number));
+  return q.select().from(controllers).where(and6(eq6(controllers.branchId, branchId), eq6(controllers.active, true))).orderBy(asc5(controllers.number));
 }
 async function getController(q, branchId, id) {
   const [c] = await q.select().from(controllers).where(and6(eq6(controllers.id, id), eq6(controllers.branchId, branchId)));
@@ -1774,14 +1833,14 @@ async function sweepCharged(ctx2, branchId) {
 // src/services/days.ts
 import { and as and9, eq as eq9, gte as gte2, inArray as inArray6, lt as lt3 } from "drizzle-orm";
 import { DateTime as DateTime3 } from "luxon";
-import { z as z7 } from "zod";
+import { z as z8 } from "zod";
 
 // src/services/shifts.ts
-import { and as and8, desc as desc2, eq as eq8, isNull as isNull2 } from "drizzle-orm";
-import { z as z6 } from "zod";
+import { and as and8, desc as desc2, eq as eq8, isNull as isNull3 } from "drizzle-orm";
+import { z as z7 } from "zod";
 
 // src/services/ledger.ts
-import { and as and7, asc as asc5, eq as eq7, gte, inArray as inArray5, lt as lt2 } from "drizzle-orm";
+import { and as and7, asc as asc6, eq as eq7, gte, inArray as inArray5, lt as lt2 } from "drizzle-orm";
 import { DateTime as DateTime2 } from "luxon";
 async function archivedDays(q, branchId) {
   const rows = await q.select({ day: businessDays.day }).from(businessDays).where(and7(eq7(businessDays.branchId, branchId), eq7(businessDays.archived, true)));
@@ -1797,7 +1856,7 @@ function byMethod(rows) {
 }
 async function sessionsLog(q, branchId, day) {
   if (await isArchived(q, branchId, day)) return [];
-  const rows = await q.select().from(bills).where(and7(eq7(bills.branchId, branchId), eq7(bills.businessDay, day), eq7(bills.status, "paid"))).orderBy(asc5(bills.createdAt));
+  const rows = await q.select().from(bills).where(and7(eq7(bills.branchId, branchId), eq7(bills.businessDay, day), eq7(bills.status, "paid"))).orderBy(asc6(bills.createdAt));
   const pays = rows.length ? await q.select({ billId: payments.billId, method: payments.method, amount: payments.amount, day: payments.businessDay }).from(payments).where(inArray5(payments.billId, rows.map((b) => b.id))) : [];
   const earlier = await carriedSoFar(q, rows.map((b) => b.sessionId).filter((x) => !!x));
   const billRows = rows.map((b) => {
@@ -1965,11 +2024,11 @@ async function rangeReport(q, branchId, from, to) {
 }
 
 // src/services/shifts.ts
-var openShiftInput = z6.object({ openingFloat: z6.number().int().min(0) });
+var openShiftInput = z7.object({ openingFloat: z7.number().int().min(0) });
 function closeShiftInputBase() {
-  return z6.object({
-    countedCash: z6.number().int().min(0),
-    note: z6.string().trim().max(300).nullish()
+  return z7.object({
+    countedCash: z7.number().int().min(0),
+    note: z7.string().trim().max(300).nullish()
   });
 }
 var closeShiftInput = closeShiftInputBase();
@@ -1998,7 +2057,7 @@ async function shiftSummary(q, shiftId) {
   };
 }
 async function uncountedShifts(q, branchId) {
-  const rows = await q.select({ id: shifts.id, userId: shifts.userId, businessDay: shifts.businessDay, closedAt: shifts.closedAt, expectedCash: shifts.expectedCash, userName: users.name }).from(shifts).leftJoin(users, eq8(users.id, shifts.userId)).where(and8(eq8(shifts.branchId, branchId), eq8(shifts.status, "closed"), isNull2(shifts.countedCash), isNull2(shifts.closedBy))).orderBy(desc2(shifts.closedAt)).limit(5);
+  const rows = await q.select({ id: shifts.id, userId: shifts.userId, businessDay: shifts.businessDay, closedAt: shifts.closedAt, expectedCash: shifts.expectedCash, userName: users.name }).from(shifts).leftJoin(users, eq8(users.id, shifts.userId)).where(and8(eq8(shifts.branchId, branchId), eq8(shifts.status, "closed"), isNull3(shifts.countedCash), isNull3(shifts.closedBy))).orderBy(desc2(shifts.closedAt)).limit(5);
   const hidden = await archivedDays(q, branchId);
   return rows.filter((r) => !hidden.has(r.businessDay)).map((r) => ({ id: r.id, userName: r.userName ?? "", businessDay: r.businessDay, closedAt: r.closedAt?.getTime() ?? null, expectedCash: r.expectedCash ?? 0 }));
 }
@@ -2059,7 +2118,7 @@ async function countClosedShift(ctx2, actor, shiftId, raw) {
     if (s.countedCash != null) throw new DomainError("shift_already_counted", "This shift was already counted");
     const expected = s.expectedCash ?? (await shiftSummary(tx, s.id)).expectedCash;
     const variance = input.countedCash - expected;
-    await tx.update(shifts).set({ countedCash: input.countedCash, variance, expectedCash: expected, note: input.note ?? s.note }).where(and8(eq8(shifts.id, s.id), isNull2(shifts.countedCash)));
+    await tx.update(shifts).set({ countedCash: input.countedCash, variance, expectedCash: expected, note: input.note ?? s.note }).where(and8(eq8(shifts.id, s.id), isNull3(shifts.countedCash)));
     await record({ type: "shift.counted", entity: "shift", entityId: s.id, payload: { expectedCash: expected, countedCash: input.countedCash, variance }, reason: input.note ?? null });
     return { id: s.id, expectedCash: expected, countedCash: input.countedCash, variance };
   });
@@ -2089,8 +2148,8 @@ async function closeOpenShift(tx, record, actor, input, now) {
 }
 
 // src/services/days.ts
-var closeDayInput = z7.object({
-  counts: z7.array(z7.object({ productId: z7.uuid(), countedQty: z7.number().int().min(0) })).max(500).default([]),
+var closeDayInput = z8.object({
+  counts: z8.array(z8.object({ productId: z8.uuid(), countedQty: z8.number().int().min(0) })).max(500).default([]),
   /** The cash counted in the drawer: closes the open shift in the same step ("end the day"). */
   shift: closeShiftInput.nullish()
 });
@@ -2323,7 +2382,7 @@ async function endShiftAndDay(ctx2, actor, raw) {
   });
 }
 async function resetLedger(ctx2, actor, raw) {
-  z7.object({ confirm: z7.literal(true) }).parse(raw ?? {});
+  z8.object({ confirm: z8.literal(true) }).parse(raw ?? {});
   if (actor.role !== "owner") throw new DomainError("owner_only", "Only the owner can start the ledger from zero");
   return mutate(ctx2, actor, async (tx, record) => {
     const now = ctx2.clock.now();
@@ -2379,17 +2438,17 @@ async function listDays(q, branchId) {
 
 // src/services/orders.ts
 import { and as and10, eq as eq10, inArray as inArray7, sql as sql3 } from "drizzle-orm";
-import { z as z8 } from "zod";
-var createOrderInput = z8.object({
+import { z as z9 } from "zod";
+var createOrderInput = z9.object({
   /** null/absent → walk-in (counter) order. */
-  sessionId: z8.uuid().nullish(),
-  label: z8.string().trim().max(80).nullish(),
-  note: z8.string().trim().max(300).nullish(),
-  items: z8.array(z8.object({ productId: z8.uuid(), qty: z8.number().int().min(1).max(99) })).min(1).max(50)
+  sessionId: z9.uuid().nullish(),
+  label: z9.string().trim().max(80).nullish(),
+  note: z9.string().trim().max(300).nullish(),
+  items: z9.array(z9.object({ productId: z9.uuid(), qty: z9.number().int().min(1).max(99) })).min(1).max(50)
 });
-var voidItemInput = z8.object({
-  reason: z8.string().trim().min(3).max(200),
-  approvalPin: z8.string().nullish()
+var voidItemInput = z9.object({
+  reason: z9.string().trim().min(3).max(200),
+  approvalPin: z9.string().nullish()
 });
 var orderItemsInput = createOrderInput.shape.items;
 async function createOrder(ctx2, actor, raw) {
@@ -2472,81 +2531,88 @@ async function voidOrderItem(ctx2, actor, itemId, raw) {
       input.approvalPin,
       `void ${row.item.qty}\xD7 ${row.item.name}`
     );
-    await tx.update(orderItems).set({ voided: true, voidReason: input.reason, voidedBy: actor.id, voidedAt: new Date(now) }).where(eq10(orderItems.id, itemId));
-    const [p] = await tx.select().from(products).where(eq10(products.id, row.item.productId));
+    await voidItems(tx, record, branch, actor, [{ ...row.item, orderId: row.order.id }], { reason: input.reason, approvedBy, now });
+    return { id: itemId };
+  });
+}
+async function voidItems(tx, record, branch, actor, items, o) {
+  for (const item of items) {
+    await tx.update(orderItems).set({ voided: true, voidReason: o.reason, voidedBy: actor.id, voidedAt: new Date(o.now) }).where(eq10(orderItems.id, item.id));
+    const [p] = await tx.select().from(products).where(eq10(products.id, item.productId));
     if (p?.trackStock) {
-      await tx.update(products).set({ stockQty: sql3`${products.stockQty} + ${row.item.qty}` }).where(eq10(products.id, p.id));
+      await tx.update(products).set({ stockQty: sql3`${products.stockQty} + ${item.qty}` }).where(eq10(products.id, p.id));
       await tx.insert(stockMovements).values({
         id: newId(),
         branchId: branch.id,
         productId: p.id,
-        delta: row.item.qty,
+        delta: item.qty,
         reason: "void",
-        refId: row.order.id,
-        businessDay: await currentDay(tx, branch, now),
+        refId: item.orderId,
+        businessDay: await currentDay(tx, branch, o.now),
         createdBy: actor.id
       });
     }
-    const remaining = await tx.select({ id: orderItems.id }).from(orderItems).where(and10(eq10(orderItems.orderId, row.order.id), eq10(orderItems.voided, false)));
+    const remaining = await tx.select({ id: orderItems.id }).from(orderItems).where(and10(eq10(orderItems.orderId, item.orderId), eq10(orderItems.voided, false)));
     if (remaining.length === 0) {
-      await tx.update(orders).set({ status: "void", updatedAt: new Date(now) }).where(eq10(orders.id, row.order.id));
+      await tx.update(orders).set({ status: "void", updatedAt: new Date(o.now) }).where(eq10(orders.id, item.orderId));
     }
     await record({
       type: "order.item_voided",
       entity: "order",
-      entityId: row.order.id,
-      payload: { itemId, name: row.item.name, qty: row.item.qty, amount: row.item.qty * row.item.unitPrice },
-      approvedBy,
-      reason: input.reason
+      entityId: item.orderId,
+      payload: { itemId: item.id, name: item.name, qty: item.qty, amount: item.qty * item.unitPrice },
+      approvedBy: o.approvedBy,
+      reason: o.reason
     });
-    return { id: itemId };
-  });
+  }
 }
 
 // src/services/sessions.ts
-import { and as and11, eq as eq11, isNull as isNull3 } from "drizzle-orm";
-import { z as z9 } from "zod";
-var startSessionInput = z9.object({
-  stationId: z9.uuid(),
-  mode: z9.string().min(1).max(40),
-  kind: z9.enum(["open", "fixed"]),
-  plannedMinutes: z9.number().int().min(1).max(24 * 60).nullish(),
-  packageId: z9.uuid().nullish(),
-  label: z9.string().trim().max(80).nullish(),
+import { and as and11, eq as eq11, isNull as isNull4 } from "drizzle-orm";
+import { z as z10 } from "zod";
+var startSessionInput = z10.object({
+  stationId: z10.uuid(),
+  mode: z10.string().min(1).max(40),
+  kind: z10.enum(["open", "fixed"]),
+  plannedMinutes: z10.number().int().min(1).max(24 * 60).nullish(),
+  packageId: z10.uuid().nullish(),
+  label: z10.string().trim().max(80).nullish(),
   /** The customer's phone number: it earns them a free hour after a long session (see rewards). */
-  customerPhone: z9.string().trim().max(30).nullish(),
-  reservationId: z9.uuid().nullish(),
+  customerPhone: z10.string().trim().max(30).nullish(),
+  reservationId: z10.uuid().nullish(),
   /** Start even though another customer's reservation is holding the station. */
-  overrideReservation: z9.boolean().optional(),
+  overrideReservation: z10.boolean().optional(),
   /** Paid up front (any session kind): how much and how (cash / visa). */
-  prepaid: z9.object({ amount: z9.number().int().min(1), method: z9.enum(["cash", "card"]) }).nullish(),
+  prepaid: z10.object({ amount: z10.number().int().min(1), method: z10.enum(["cash", "card"]) }).nullish(),
   /** Numbered controllers handed to the customer. */
-  controllerIds: z9.array(z9.uuid()).max(8).default([]),
+  controllerIds: z10.array(z10.uuid()).max(8).default([]),
   /** Drinks / food ordered together with the device. */
-  items: z9.array(z9.object({ productId: z9.uuid(), qty: z9.number().int().min(1).max(99) })).max(50).default([]),
+  items: z10.array(z10.object({ productId: z10.uuid(), qty: z10.number().int().min(1).max(99) })).max(50).default([]),
   /** If the cashier started the session late, how many minutes they have already played. */
-  startedMinutesAgo: z9.number().int().min(0).max(24 * 60).nullish(),
+  startedMinutesAgo: z10.number().int().min(0).max(24 * 60).nullish(),
   /** Or an explicit start timestamp (ms). */
-  startedAt: z9.number().int().nullish()
+  startedAt: z10.number().int().nullish()
 });
-var sessionPaymentInput = z9.object({
-  amount: z9.number().int().min(1),
-  method: z9.enum(["cash", "card"])
+var sessionPaymentInput = z10.object({
+  amount: z10.number().int().min(1),
+  method: z10.enum(["cash", "card"])
 });
-var sessionActionInput = z9.discriminatedUnion("type", [
-  z9.object({ type: z9.literal("pause") }),
-  z9.object({ type: z9.literal("resume") }),
-  z9.object({ type: z9.literal("end") }),
-  z9.object({ type: z9.literal("mode"), mode: z9.string().min(1).max(40) }),
-  z9.object({ type: z9.literal("transfer"), stationId: z9.uuid() })
+var sessionActionInput = z10.discriminatedUnion("type", [
+  z10.object({ type: z10.literal("pause") }),
+  z10.object({ type: z10.literal("resume") }),
+  z10.object({ type: z10.literal("end") }),
+  z10.object({ type: z10.literal("mode"), mode: z10.string().min(1).max(40) }),
+  z10.object({ type: z10.literal("transfer"), stationId: z10.uuid() })
 ]);
-var setPlanInput = z9.object({
+var setPlanInput = z10.object({
   /** null → switch to open time. */
-  plannedMinutes: z9.number().int().min(1).max(24 * 60).nullable()
+  plannedMinutes: z10.number().int().min(1).max(24 * 60).nullable()
 });
-var voidSessionInput = z9.object({
-  reason: z9.string().trim().min(3).max(200),
-  approvalPin: z9.string().nullish()
+var voidSessionInput = z10.object({
+  reason: z10.string().trim().min(3).max(200),
+  approvalPin: z10.string().nullish(),
+  /** "Forget it": cancel what was ordered on it too (tracked items go back to the stock). */
+  withItems: z10.boolean().default(false)
 });
 async function startSession(ctx2, actor, raw) {
   const input = startSessionInput.parse(raw);
@@ -2606,7 +2672,8 @@ async function startSession(ctx2, actor, raw) {
       stationId: station2.id,
       mode: input.mode,
       paused: false,
-      startedAt: new Date(effectiveStart)
+      startedAt: new Date(effectiveStart),
+      priceAs: activePriceAs(station2, await currentDay(tx, branch, now))
     });
     await handOverControllers(tx, record, branch.id, station2.id, input.controllerIds, now, id);
     const order = input.items.length ? await insertOrder(tx, record, branch, actor, { sessionId: id, items: input.items }, now) : null;
@@ -2655,10 +2722,12 @@ async function sessionAction(ctx2, actor, id, raw) {
     const cur = segs.find((g) => g.endedAt === null);
     if (!cur) throw new DomainError("session_not_running", "Session is not running");
     const plan = planAction(toTimeline(s, segs).segments, action, now);
+    let priceAs = plan.open?.priceAs ?? null;
     if (action.type === "transfer") {
       const target = await getStation(tx, actor.branchId, action.stationId);
       assertUsable(target, cur.mode);
       await assertFree(tx, target.id);
+      priceAs = activePriceAs(target, await currentDay(tx, await getBranch(tx, actor.branchId), now));
     }
     if (action.type === "mode") {
       assertUsable(await getStation(tx, actor.branchId, cur.stationId), action.mode);
@@ -2671,7 +2740,8 @@ async function sessionAction(ctx2, actor, id, raw) {
         stationId: plan.open.stationId,
         mode: plan.open.mode,
         paused: plan.open.paused,
-        startedAt: new Date(now)
+        startedAt: new Date(now),
+        priceAs
       });
     }
     await tx.update(sessions).set({
@@ -2726,7 +2796,8 @@ async function reopenSession(ctx2, actor, id) {
       stationId: station2.id,
       mode: last?.mode ?? station2.modes[0] ?? "single",
       paused: false,
-      startedAt: new Date(now)
+      startedAt: new Date(now),
+      priceAs: last?.priceAs ?? null
     });
     await tx.update(sessions).set({ status: "running", endedAt: null, updatedAt: new Date(now) }).where(eq11(sessions.id, id));
     await record({ type: "session.reopened", entity: "session", entityId: id });
@@ -2740,15 +2811,16 @@ async function voidSession(ctx2, actor, id, raw) {
     const s = await getSession(tx, actor.branchId, id);
     if (s.status !== "running" && s.status !== "ended") throw new DomainError("session_closed", "Session is already closed");
     const approvedBy = await resolveApproval(tx, actor, true, input.approvalPin, "void session");
-    const items = await sessionItems(tx, id);
-    if (items.some((i) => !i.voided) || await sessionPaid(tx, s) !== 0) {
+    const items = (await sessionItems(tx, id)).filter((i) => !i.voided);
+    if (items.length && !input.withItems || await sessionPaid(tx, s) !== 0) {
       throw new DomainError("session_has_charges", "Session has orders or payments; check it out instead");
     }
     if (s.status === "running") {
-      await tx.update(segments).set({ endedAt: new Date(now) }).where(and11(eq11(segments.sessionId, id), isNull3(segments.endedAt)));
+      await tx.update(segments).set({ endedAt: new Date(now) }).where(and11(eq11(segments.sessionId, id), isNull4(segments.endedAt)));
     }
     await tx.update(sessions).set({ status: "void", endedAt: s.endedAt ?? new Date(now), updatedAt: new Date(now) }).where(eq11(sessions.id, id));
     const branch = await getBranch(tx, actor.branchId);
+    if (items.length) await voidItems(tx, record, branch, actor, items, { reason: input.reason, approvedBy, now });
     await reverseCarries(tx, branch.id, id, await currentDay(tx, branch, now));
     if (s.status === "running") await returnStationControllers(tx, record, branch, s.stationId, now, id);
     await record({ type: "session.voided", entity: "session", entityId: id, approvedBy, reason: input.reason });
@@ -2791,11 +2863,17 @@ async function sessionItems(q, sessionId) {
     createdAt: orderItems.createdAt
   }).from(orderItems).innerJoin(orders, eq11(orders.id, orderItems.orderId)).where(and11(eq11(orders.sessionId, sessionId), eq11(orders.status, "open"))).orderBy(orderItems.createdAt);
 }
-async function sessionBill(q, branch, s, now) {
+var PAY_WINDOW_MS = 10 * 6e4;
+function payMoment(segs, now, at) {
+  if (at == null || at > now || now - at > PAY_WINDOW_MS) return now;
+  const last = segs.at(-1)?.startedAt.getTime() ?? 0;
+  return at > last ? at : now;
+}
+async function sessionBill(q, branch, s, now, at) {
   const bctx = await loadBillingContext(q, branch);
   const segs = (await loadSegments(q, [s.id])).get(s.id) ?? [];
   const timeline = toTimeline(s, segs);
-  const asOf = s.status === "running" ? now : s.endedAt?.getTime() ?? now;
+  const asOf = s.status === "running" ? payMoment(segs, now, at) : s.endedAt?.getTime() ?? now;
   const time = computeTimeBill(timeline, bctx, asOf);
   const items = await sessionItems(q, s.id);
   const { total: paid, byMethod: paidByMethod } = await sessionPaidByMethod(q, s);
@@ -2808,9 +2886,9 @@ async function sessionBill(q, branch, s, now) {
   });
   return { session: s, timeline, time, items, paid, paidByMethod, totals };
 }
-var sessionCustomerInput = z9.object({
-  phone: z9.string().trim().min(1).max(30),
-  name: z9.string().trim().max(80).nullish()
+var sessionCustomerInput = z10.object({
+  phone: z10.string().trim().min(1).max(30),
+  name: z10.string().trim().max(80).nullish()
 });
 async function setSessionCustomer(ctx2, actor, id, raw) {
   const input = sessionCustomerInput.parse(raw);
@@ -2825,10 +2903,10 @@ async function setSessionCustomer(ctx2, actor, id, raw) {
     return c;
   });
 }
-var adjustTimeInput = z9.object({
-  startedMinutesAgo: z9.number().int().min(0).max(24 * 60).nullish(),
-  startedAt: z9.number().int().nullish(),
-  playedMinutes: z9.number().int().min(0).max(24 * 60).nullish()
+var adjustTimeInput = z10.object({
+  startedMinutesAgo: z10.number().int().min(0).max(24 * 60).nullish(),
+  startedAt: z10.number().int().nullish(),
+  playedMinutes: z10.number().int().min(0).max(24 * 60).nullish()
 });
 async function adjustSessionTime(ctx2, actor, id, raw) {
   const input = adjustTimeInput.parse(raw);
@@ -2861,25 +2939,27 @@ async function adjustSessionTime(ctx2, actor, id, raw) {
 }
 
 // src/services/checkout.ts
-var paymentInput = z10.object({
-  method: z10.enum(["cash", "card"]),
+var paymentInput = z11.object({
+  method: z11.enum(["cash", "card"]),
   /** Minor units. Negative = refund to the customer. */
-  amount: z10.number().int()
+  amount: z11.number().int()
 });
 var baseCheckout = {
-  discount: z10.object({ kind: z10.enum(["amount", "percent"]), value: z10.number().min(0) }).nullish(),
-  discountReason: z10.string().trim().max(200).nullish(),
-  payments: z10.array(paymentInput).max(4),
-  approvalPin: z10.string().nullish(),
+  discount: z11.object({ kind: z11.enum(["amount", "percent"]), value: z11.number().min(0) }).nullish(),
+  discountReason: z11.string().trim().max(200).nullish(),
+  payments: z11.array(paymentInput).max(4),
+  approvalPin: z11.string().nullish(),
   /** The total the cashier saw. If the server computes something else, the checkout is refused so nobody is surprised. */
-  expectedTotal: z10.number().int().optional()
+  expectedTotal: z11.number().int().optional()
 };
-var checkoutSessionInput = z10.object({
+var checkoutSessionInput = z11.object({
   ...baseCheckout,
+  /** When the "pay" window was opened: a running session ends and is priced at that moment. */
+  at: z11.number().int().nullish(),
   /** A device checked out without a number: register it now so a long session still earns its free hour. */
-  customerPhone: z10.string().trim().max(30).nullish(),
+  customerPhone: z11.string().trim().max(30).nullish(),
   /** Take this customer's free hour off the bill (instead of a hand-made discount). */
-  rewardId: z10.uuid().nullish()
+  rewardId: z11.uuid().nullish()
 });
 function validatePayments(due, list) {
   const sum = list.reduce((s, p) => s + p.amount, 0);
@@ -2970,7 +3050,7 @@ async function finalize(tx, record, ctx2, actor, branch, args) {
   if (args.sessionId) {
     const conds = [eq12(payments.sessionId, args.sessionId)];
     if (args.reservationId) conds.push(and12(eq12(payments.reservationId, args.reservationId), eq12(payments.kind, "deposit")));
-    await tx.update(payments).set({ billId }).where(and12(isNull4(payments.billId), or2(...conds)));
+    await tx.update(payments).set({ billId }).where(and12(isNull5(payments.billId), or2(...conds)));
   }
   if (args.orderIds.length) {
     await tx.update(orders).set({ status: "billed", billId, updatedAt: new Date(now) }).where(and12(inArray8(orders.id, args.orderIds), eq12(orders.status, "open")));
@@ -3002,7 +3082,7 @@ async function lateShareFor(tx, s, today) {
   const earlier = await tx.select({ amount: payments.amount }).from(payments).where(and12(or2(...conds), lt4(payments.businessDay, today)));
   const owed = earned - earlier.reduce((a, p) => a + p.amount, 0);
   if (owed <= 0) return null;
-  const [drawer] = await tx.select({ id: shifts.id, closedAt: shifts.closedAt, userName: users.name }).from(shifts).leftJoin(users, eq12(users.id, shifts.userId)).where(and12(eq12(shifts.branchId, s.branchId), eq12(shifts.businessDay, last.day), eq12(shifts.status, "closed"), isNull4(shifts.closedBy), isNull4(shifts.countedCash))).orderBy(desc3(shifts.closedAt)).limit(1);
+  const [drawer] = await tx.select({ id: shifts.id, closedAt: shifts.closedAt, userName: users.name }).from(shifts).leftJoin(users, eq12(users.id, shifts.userId)).where(and12(eq12(shifts.branchId, s.branchId), eq12(shifts.businessDay, last.day), eq12(shifts.status, "closed"), isNull5(shifts.closedBy), isNull5(shifts.countedCash))).orderBy(desc3(shifts.closedAt)).limit(1);
   if (!drawer) return null;
   return { amount: owed, shiftId: drawer.id, day: last.day, userName: drawer.userName ?? "", closedAt: drawer.closedAt?.getTime() ?? null };
 }
@@ -3015,9 +3095,10 @@ async function checkoutSession(ctx2, actor, sessionId, raw) {
     let s = await getSession(tx, branch.id, sessionId);
     if (s.status !== "running" && s.status !== "ended") throw new DomainError("session_closed", "Session is already closed");
     if (s.status === "running") {
-      await tx.update(segments).set({ endedAt: new Date(now) }).where(and12(eq12(segments.sessionId, s.id), isNull4(segments.endedAt)));
-      await tx.update(sessions).set({ status: "ended", endedAt: new Date(now), updatedAt: new Date(now) }).where(eq12(sessions.id, s.id));
-      s = { ...s, status: "ended", endedAt: new Date(now) };
+      const end = payMoment((await loadSegments(tx, [s.id])).get(s.id) ?? [], now, input.at);
+      await tx.update(segments).set({ endedAt: new Date(end) }).where(and12(eq12(segments.sessionId, s.id), isNull5(segments.endedAt)));
+      await tx.update(sessions).set({ status: "ended", endedAt: new Date(end), updatedAt: new Date(now) }).where(eq12(sessions.id, s.id));
+      s = { ...s, status: "ended", endedAt: new Date(end) };
       await record({ type: "session.ended", entity: "session", entityId: s.id, payload: { viaCheckout: true } });
       await returnStationControllers(tx, record, branch, s.stationId, now, s.id);
     }
@@ -3084,10 +3165,10 @@ async function checkoutSession(ctx2, actor, sessionId, raw) {
   if (forPoints) pushPoints(ctx2, forPoints);
   return out;
 }
-var counterSaleInput = z10.object({
+var counterSaleInput = z11.object({
   items: orderItemsInput,
   /** Optional name on the receipt ("Ahmad", "table 2"). */
-  label: z10.string().trim().max(80).nullish(),
+  label: z11.string().trim().max(80).nullish(),
   ...baseCheckout
 });
 async function counterSale(ctx2, actor, raw) {
@@ -3120,9 +3201,9 @@ async function getBill(q, branchId, id) {
   if (!b) throw notFound("bill");
   return b;
 }
-var voidBillInput = z10.object({
-  reason: z10.string().trim().min(3).max(200),
-  approvalPin: z10.string().nullish()
+var voidBillInput = z11.object({
+  reason: z11.string().trim().min(3).max(200),
+  approvalPin: z11.string().nullish()
 });
 async function voidBill(ctx2, actor, id, raw) {
   const input = voidBillInput.parse(raw);
@@ -3181,15 +3262,15 @@ async function voidBill(ctx2, actor, id, raw) {
 import { and as and14, eq as eq14, gte as gte3, inArray as inArray10, lt as lt5 } from "drizzle-orm";
 
 // src/services/settings.ts
-import { and as and13, asc as asc6, eq as eq13, inArray as inArray9, isNotNull, isNull as isNull5, or as or3, sql as sql5 } from "drizzle-orm";
-import { z as z11 } from "zod";
-var branchInput = z11.object({
-  name: z11.string().trim().min(1).max(80).optional(),
-  timezone: z11.string().min(3).max(60).optional(),
-  currency: z11.string().length(3).optional(),
-  currencyDecimals: z11.number().int().min(0).max(3).optional(),
-  locale: z11.string().min(2).max(10).optional(),
-  settings: z11.unknown().optional()
+import { and as and13, asc as asc7, eq as eq13, inArray as inArray9, isNotNull, isNull as isNull6, or as or3, sql as sql5 } from "drizzle-orm";
+import { z as z12 } from "zod";
+var branchInput = z12.object({
+  name: z12.string().trim().min(1).max(80).optional(),
+  timezone: z12.string().min(3).max(60).optional(),
+  currency: z12.string().length(3).optional(),
+  currencyDecimals: z12.number().int().min(0).max(3).optional(),
+  locale: z12.string().min(2).max(10).optional(),
+  settings: z12.unknown().optional()
 });
 async function updateBranch(ctx2, actor, raw) {
   const input = branchInput.parse(raw);
@@ -3229,19 +3310,19 @@ function deepMerge(base, patch) {
   }
   return out;
 }
-var stationInput = z11.object({
-  name: z11.string().trim().min(1).max(40),
-  type: z11.string().trim().min(1).max(20),
-  tier: z11.string().trim().min(1).max(20),
-  zone: z11.string().trim().max(40).default(""),
-  modes: z11.array(z11.string().trim().min(1).max(40)).min(1).max(6),
-  sort: z11.number().int().default(0),
-  maintenance: z11.boolean().default(false),
-  maintenanceNote: z11.string().trim().max(200).nullish(),
-  active: z11.boolean().default(true)
+var stationInput = z12.object({
+  name: z12.string().trim().min(1).max(40),
+  type: z12.string().trim().min(1).max(20),
+  tier: z12.string().trim().min(1).max(20),
+  zone: z12.string().trim().max(40).default(""),
+  modes: z12.array(z12.string().trim().min(1).max(40)).min(1).max(6),
+  sort: z12.number().int().default(0),
+  maintenance: z12.boolean().default(false),
+  maintenanceNote: z12.string().trim().max(200).nullish(),
+  active: z12.boolean().default(true)
 });
 async function listStations(q, branchId) {
-  return q.select().from(stations).where(and13(eq13(stations.branchId, branchId), isNull5(stations.archivedAt))).orderBy(asc6(stations.sort), asc6(stations.name));
+  return q.select().from(stations).where(and13(eq13(stations.branchId, branchId), isNull6(stations.archivedAt))).orderBy(asc7(stations.sort), asc7(stations.name));
 }
 async function listArchivedStations(q, branchId) {
   return q.select({ id: stations.id, name: stations.name }).from(stations).where(and13(eq13(stations.branchId, branchId), isNotNull(stations.archivedAt)));
@@ -3251,11 +3332,11 @@ async function saveStation(ctx2, actor, id, raw) {
   return mutate(ctx2, actor, async (tx, record) => {
     const now = new Date(ctx2.clock.now());
     if (input.name) {
-      const same = await tx.select({ id: stations.id }).from(stations).where(and13(eq13(stations.branchId, actor.branchId), isNull5(stations.archivedAt), sql5`lower(${stations.name}) = lower(${input.name})`));
+      const same = await tx.select({ id: stations.id }).from(stations).where(and13(eq13(stations.branchId, actor.branchId), isNull6(stations.archivedAt), sql5`lower(${stations.name}) = lower(${input.name})`));
       if (same.some((s) => s.id !== id)) throw new DomainError("name_taken", "Another station already has this name");
     }
     if (id) {
-      const [cur] = await tx.select().from(stations).where(and13(eq13(stations.id, id), eq13(stations.branchId, actor.branchId), isNull5(stations.archivedAt)));
+      const [cur] = await tx.select().from(stations).where(and13(eq13(stations.id, id), eq13(stations.branchId, actor.branchId), isNull6(stations.archivedAt)));
       if (!cur) throw notFound("station");
       if (input.active === false || input.maintenance === true) {
         const [busy] = await tx.select({ id: sessions.id }).from(sessions).where(and13(eq13(sessions.stationId, id), eq13(sessions.status, "running")));
@@ -3275,11 +3356,11 @@ async function saveStation(ctx2, actor, id, raw) {
 async function deleteStation(ctx2, actor, id) {
   return mutate(ctx2, actor, async (tx, record) => {
     const now = new Date(ctx2.clock.now());
-    const [cur] = await tx.select().from(stations).where(and13(eq13(stations.id, id), eq13(stations.branchId, actor.branchId), isNull5(stations.archivedAt)));
+    const [cur] = await tx.select().from(stations).where(and13(eq13(stations.id, id), eq13(stations.branchId, actor.branchId), isNull6(stations.archivedAt)));
     if (!cur) throw notFound("station");
     const [busy] = await tx.select({ id: sessions.id }).from(sessions).where(and13(eq13(sessions.stationId, id), inArray9(sessions.status, ["running", "ended"]))).limit(1);
     if (busy) throw new DomainError("station_has_session", "End and settle the session on this station first");
-    const [booked] = await tx.select({ id: reservations.id }).from(reservations).where(and13(eq13(reservations.stationId, id), eq13(reservations.status, "confirmed"), isNull5(reservations.archivedAt))).limit(1);
+    const [booked] = await tx.select({ id: reservations.id }).from(reservations).where(and13(eq13(reservations.stationId, id), eq13(reservations.status, "confirmed"), isNull6(reservations.archivedAt))).limit(1);
     if (booked) throw new DomainError("station_booked", "Cancel or move the bookings on this station first");
     await tx.update(controllers).set({ stationId: null, updatedAt: now }).where(and13(eq13(controllers.branchId, actor.branchId), eq13(controllers.stationId, id)));
     await tx.update(stations).set({ archivedAt: now, active: false, updatedAt: now }).where(eq13(stations.id, id));
@@ -3287,10 +3368,10 @@ async function deleteStation(ctx2, actor, id) {
     return { id };
   });
 }
-var ruleInput = z11.object({
-  name: z11.string().trim().min(1).max(80),
-  priority: z11.number().int().min(-1e3).max(1e3).default(0),
-  active: z11.boolean().default(true),
+var ruleInput = z12.object({
+  name: z12.string().trim().min(1).max(80),
+  priority: z12.number().int().min(-1e3).max(1e3).default(0),
+  active: z12.boolean().default(true),
   match: ruleMatchSchema.prefault({}),
   effect: ruleEffectSchema
 });
@@ -3300,7 +3381,7 @@ var isCurrent = (r, now) => {
   return w.endsAt == null || w.endsAt > now;
 };
 async function listRules(q, branchId) {
-  return q.select().from(pricingRules).where(eq13(pricingRules.branchId, branchId)).orderBy(asc6(pricingRules.createdAt));
+  return q.select().from(pricingRules).where(eq13(pricingRules.branchId, branchId)).orderBy(asc7(pricingRules.createdAt));
 }
 async function listCurrentRules(q, branchId, now) {
   return (await listRules(q, branchId)).filter((r) => r.source === "manual" && isCurrent(r, now));
@@ -3335,15 +3416,15 @@ async function saveRule(ctx2, actor, id, raw) {
     return { id: rid };
   });
 }
-var quickDiscountInput = z11.object({
-  percent: z11.number().int().min(1).max(100),
+var quickDiscountInput = z12.object({
+  percent: z12.number().int().min(1).max(100),
   /** Empty = every station. */
-  stationTypes: z11.array(z11.string().min(1).max(20)).max(10).nullish(),
-  tiers: z11.array(z11.string().min(1).max(20)).max(5).nullish(),
-  until: z11.discriminatedUnion("kind", [
-    z11.object({ kind: z11.literal("manual") }),
-    z11.object({ kind: z11.literal("day_end") }),
-    z11.object({ kind: z11.literal("minutes"), minutes: z11.number().int().min(15).max(24 * 60) })
+  stationTypes: z12.array(z12.string().min(1).max(20)).max(10).nullish(),
+  tiers: z12.array(z12.string().min(1).max(20)).max(5).nullish(),
+  until: z12.discriminatedUnion("kind", [
+    z12.object({ kind: z12.literal("manual") }),
+    z12.object({ kind: z12.literal("day_end") }),
+    z12.object({ kind: z12.literal("minutes"), minutes: z12.number().int().min(15).max(24 * 60) })
   ])
 });
 async function endQuickDiscounts(tx, branchId, now) {
@@ -3393,15 +3474,15 @@ async function stopQuickDiscount(ctx2, actor) {
     return { ended };
   });
 }
-var packageInput = z11.object({
-  name: z11.string().trim().min(1).max(80),
-  minutes: z11.number().int().min(15).max(24 * 60),
-  price: z11.number().int().min(0),
-  active: z11.boolean().default(true),
+var packageInput = z12.object({
+  name: z12.string().trim().min(1).max(80),
+  minutes: z12.number().int().min(15).max(24 * 60),
+  price: z12.number().int().min(0),
+  active: z12.boolean().default(true),
   match: packageMatchSchema.prefault({})
 });
 async function listPackages(q, branchId) {
-  return q.select().from(packages).where(eq13(packages.branchId, branchId)).orderBy(asc6(packages.minutes));
+  return q.select().from(packages).where(eq13(packages.branchId, branchId)).orderBy(asc7(packages.minutes));
 }
 async function savePackage(ctx2, actor, id, raw) {
   const input = packageInput.parse(raw);
@@ -3418,27 +3499,27 @@ async function savePackage(ctx2, actor, id, raw) {
     return { id: pid };
   });
 }
-var productInput = z11.object({
-  name: z11.string().trim().min(1).max(60),
-  category: z11.string().trim().min(1).max(40),
-  price: z11.number().int().min(0),
-  trackStock: z11.boolean().default(false),
-  lowStockAt: z11.number().int().min(0).default(0),
-  active: z11.boolean().default(true),
-  sort: z11.number().int().default(0),
+var productInput = z12.object({
+  name: z12.string().trim().min(1).max(60),
+  category: z12.string().trim().min(1).max(40),
+  price: z12.number().int().min(0),
+  trackStock: z12.boolean().default(false),
+  lowStockAt: z12.number().int().min(0).default(0),
+  active: z12.boolean().default(true),
+  sort: z12.number().int().default(0),
   /**
    * Pieces on the shelf: the opening count of a new product, or a recount when editing. Never a
    * default (a partial update must not reset the stock); every change is a stock movement.
    */
-  stockQty: z11.number().int().min(0).max(1e6).optional()
+  stockQty: z12.number().int().min(0).max(1e6).optional()
 });
 async function listProducts(q, branchId) {
-  return q.select().from(products).where(and13(eq13(products.branchId, branchId), isNull5(products.archivedAt))).orderBy(asc6(products.category), asc6(products.sort), asc6(products.name));
+  return q.select().from(products).where(and13(eq13(products.branchId, branchId), isNull6(products.archivedAt))).orderBy(asc7(products.category), asc7(products.sort), asc7(products.name));
 }
 async function deleteProduct(ctx2, actor, id) {
   return mutate(ctx2, actor, async (tx, record) => {
     const now = new Date(ctx2.clock.now());
-    const [cur] = await tx.select().from(products).where(and13(eq13(products.id, id), eq13(products.branchId, actor.branchId), isNull5(products.archivedAt)));
+    const [cur] = await tx.select().from(products).where(and13(eq13(products.id, id), eq13(products.branchId, actor.branchId), isNull6(products.archivedAt)));
     if (!cur) throw notFound("product");
     await tx.update(products).set({ archivedAt: now, active: false, updatedAt: now }).where(eq13(products.id, id));
     await record({ type: "product.deleted", entity: "product", entityId: id, payload: { name: cur.name, stockQty: cur.stockQty } });
@@ -3450,7 +3531,7 @@ async function saveProduct(ctx2, actor, id, raw) {
     const now = new Date(ctx2.clock.now());
     const name = raw?.name;
     if (typeof name === "string" && name.trim()) {
-      const same = await tx.select({ id: products.id }).from(products).where(and13(eq13(products.branchId, actor.branchId), isNull5(products.archivedAt), sql5`lower(${products.name}) = lower(${name.trim()})`));
+      const same = await tx.select({ id: products.id }).from(products).where(and13(eq13(products.branchId, actor.branchId), isNull6(products.archivedAt), sql5`lower(${products.name}) = lower(${name.trim()})`));
       if (same.some((p) => p.id !== id)) throw new DomainError("name_taken", "Another product already has this name");
     }
     const branch = await getBranch(tx, actor.branchId);
@@ -3466,7 +3547,7 @@ async function saveProduct(ctx2, actor, id, raw) {
     });
     if (id) {
       const { stockQty: stockQty2, ...input2 } = productInput.partial().parse(raw);
-      const [cur] = await tx.select().from(products).where(and13(eq13(products.id, id), eq13(products.branchId, actor.branchId), isNull5(products.archivedAt)));
+      const [cur] = await tx.select().from(products).where(and13(eq13(products.id, id), eq13(products.branchId, actor.branchId), isNull6(products.archivedAt)));
       if (!cur) throw notFound("product");
       const recount = stockQty2 !== void 0 && stockQty2 !== cur.stockQty;
       await tx.update(products).set({ ...input2, ...recount ? { stockQty: stockQty2, trackStock: true } : {}, updatedAt: now }).where(eq13(products.id, id));
@@ -3482,15 +3563,15 @@ async function saveProduct(ctx2, actor, id, raw) {
     return { id: pid };
   });
 }
-var pin = z11.string().regex(/^\d{4,8}$/, "4\u20138 digits");
-var staffInput = z11.object({
-  name: z11.string().trim().min(1).max(60),
-  role: z11.enum(["owner", "manager", "cashier", "waiter"]),
+var pin = z12.string().regex(/^\d{4,8}$/, "4\u20138 digits");
+var staffInput = z12.object({
+  name: z12.string().trim().min(1).max(60),
+  role: z12.enum(["owner", "manager", "cashier", "waiter"]),
   pin: pin.optional(),
-  active: z11.boolean().default(true)
+  active: z12.boolean().default(true)
 });
 async function listStaff(q, actor) {
-  return q.select({ id: users.id, name: users.name, role: users.role, active: users.active, branchId: users.branchId }).from(users).where(and13(eq13(users.orgId, actor.orgId), or3(isNull5(users.branchId), eq13(users.branchId, actor.branchId)))).orderBy(asc6(users.name));
+  return q.select({ id: users.id, name: users.name, role: users.role, active: users.active, branchId: users.branchId }).from(users).where(and13(eq13(users.orgId, actor.orgId), or3(isNull6(users.branchId), eq13(users.branchId, actor.branchId)))).orderBy(asc7(users.name));
 }
 async function saveStaff(ctx2, actor, id, raw) {
   const input = id ? staffInput.partial().parse(raw) : staffInput.extend({ pin }).parse(raw);
@@ -3584,7 +3665,8 @@ async function floorSnapshot(q, branchId, now) {
     shift,
     /** Drawers the day's end closed by itself and nobody counted yet. */
     uncountedShifts: uncounted,
-    stations: stationRows,
+    // A VIP name typed on an earlier day no longer counts.
+    stations: stationRows.map(({ priceAsDay, ...s }) => ({ ...s, priceAs: priceAsDay === day ? s.priceAs : null })),
     /** Deleted stations (id + name), so past sessions in the ledger still name their station. */
     archivedStations,
     rules,
@@ -3635,7 +3717,8 @@ async function floorSnapshot(q, branchId, now) {
           mode: g.mode,
           paused: g.paused,
           startedAt: g.startedAt.getTime(),
-          endedAt: g.endedAt?.getTime() ?? null
+          endedAt: g.endedAt?.getTime() ?? null,
+          priceAs: g.priceAs
         }))
       };
     })
@@ -3645,20 +3728,20 @@ async function floorSnapshot(q, branchId, now) {
 // src/services/manualEntry.ts
 import { and as and15, eq as eq15, gte as gte4, sql as sql6 } from "drizzle-orm";
 import { DateTime as DateTime4 } from "luxon";
-import { z as z12 } from "zod";
-var manualEntryInput = z12.object({
+import { z as z13 } from "zod";
+var manualEntryInput = z13.object({
   /** Business day this entry belongs to, YYYY-MM-DD. */
-  day: z12.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  day: z13.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   /** Station name as shown on the ledger (e.g. "جهاز 1", "VIP 1"). */
-  stationName: z12.string().trim().min(1).max(80),
+  stationName: z13.string().trim().min(1).max(80),
   /** Duration in minutes that was played. */
-  durationMinutes: z12.number().int().min(1).max(24 * 60),
+  durationMinutes: z13.number().int().min(1).max(24 * 60),
   /** Total amount in minor currency units (e.g. JOD: 8350 = 8.350 JD). */
-  total: z12.number().int().min(1),
+  total: z13.number().int().min(1),
   /** Payment method. */
-  method: z12.enum(["cash", "card"]).default("cash"),
+  method: z13.enum(["cash", "card"]).default("cash"),
   /** Optional note shown on the ledger row. */
-  note: z12.string().trim().max(200).nullish()
+  note: z13.string().trim().max(200).nullish()
 });
 async function matchStationId(tx, branchId, stationName) {
   const rows = await tx.select({ id: stations.id, name: stations.name }).from(stations).where(eq15(stations.branchId, branchId));
@@ -3902,75 +3985,75 @@ async function shiftLedgerDatesFromOct13(ctx2) {
 }
 
 // src/services/setup.ts
-import { and as and16, eq as eq16, inArray as inArray12, isNull as isNull6 } from "drizzle-orm";
-import { z as z13 } from "zod";
+import { and as and16, eq as eq16, inArray as inArray12, isNull as isNull7 } from "drizzle-orm";
+import { z as z14 } from "zod";
 var SETUP_FORMAT = "lounge-setup";
-var stationRow = z13.object({
-  name: z13.string().trim().min(1).max(40),
-  type: z13.string().trim().min(1).max(20),
-  tier: z13.string().trim().min(1).max(20),
-  zone: z13.string().trim().max(40).default(""),
-  modes: z13.array(z13.string().trim().min(1).max(40)).min(1).max(6),
-  sort: z13.number().int().default(0),
-  maintenance: z13.boolean().default(false),
-  maintenanceNote: z13.string().trim().max(200).nullish(),
-  active: z13.boolean().default(true)
+var stationRow = z14.object({
+  name: z14.string().trim().min(1).max(40),
+  type: z14.string().trim().min(1).max(20),
+  tier: z14.string().trim().min(1).max(20),
+  zone: z14.string().trim().max(40).default(""),
+  modes: z14.array(z14.string().trim().min(1).max(40)).min(1).max(6),
+  sort: z14.number().int().default(0),
+  maintenance: z14.boolean().default(false),
+  maintenanceNote: z14.string().trim().max(200).nullish(),
+  active: z14.boolean().default(true)
 });
-var stationNames = z13.array(z13.string()).nullish();
-var setupFileSchema = z13.object({
-  format: z13.literal(SETUP_FORMAT),
-  version: z13.literal(1),
-  exportedAt: z13.number().int(),
-  branch: z13.object({
-    name: z13.string().trim().min(1).max(80),
-    timezone: z13.string().min(3).max(60),
-    currency: z13.string().length(3),
-    currencyDecimals: z13.number().int().min(0).max(3),
-    locale: z13.string().min(2).max(10),
-    settings: z13.unknown()
+var stationNames = z14.array(z14.string()).nullish();
+var setupFileSchema = z14.object({
+  format: z14.literal(SETUP_FORMAT),
+  version: z14.literal(1),
+  exportedAt: z14.number().int(),
+  branch: z14.object({
+    name: z14.string().trim().min(1).max(80),
+    timezone: z14.string().min(3).max(60),
+    currency: z14.string().length(3),
+    currencyDecimals: z14.number().int().min(0).max(3),
+    locale: z14.string().min(2).max(10),
+    settings: z14.unknown()
   }),
-  stations: z13.array(stationRow).max(500),
-  rules: z13.array(
-    z13.object({
-      name: z13.string().trim().min(1).max(80),
-      priority: z13.number().int().min(-1e3).max(1e3),
-      active: z13.boolean(),
+  stations: z14.array(stationRow).max(500),
+  rules: z14.array(
+    z14.object({
+      name: z14.string().trim().min(1).max(80),
+      priority: z14.number().int().min(-1e3).max(1e3),
+      active: z14.boolean(),
       effect: ruleEffectSchema,
       match: ruleMatchSchema.omit({ stationIds: true, startsAt: true, endsAt: true }),
       stationNames
     })
   ).max(500),
-  packages: z13.array(
-    z13.object({
-      name: z13.string().trim().min(1).max(80),
-      minutes: z13.number().int().min(1),
-      price: z13.number().int().min(0),
-      active: z13.boolean(),
+  packages: z14.array(
+    z14.object({
+      name: z14.string().trim().min(1).max(80),
+      minutes: z14.number().int().min(1),
+      price: z14.number().int().min(0),
+      active: z14.boolean(),
       match: packageMatchSchema,
       stationNames
     })
   ).max(200),
-  products: z13.array(
-    z13.object({
-      name: z13.string().trim().min(1).max(60),
-      category: z13.string().trim().min(1).max(40),
-      price: z13.number().int().min(0),
-      trackStock: z13.boolean(),
-      lowStockAt: z13.number().int().min(0),
-      packSize: z13.number().int().min(1).nullish(),
-      active: z13.boolean(),
-      sort: z13.number().int()
+  products: z14.array(
+    z14.object({
+      name: z14.string().trim().min(1).max(60),
+      category: z14.string().trim().min(1).max(40),
+      price: z14.number().int().min(0),
+      trackStock: z14.boolean(),
+      lowStockAt: z14.number().int().min(0),
+      packSize: z14.number().int().min(1).nullish(),
+      active: z14.boolean(),
+      sort: z14.number().int()
     })
   ).max(1e3),
-  controllers: z13.array(z13.object({ number: z13.number().int().min(1).max(9999), note: z13.string().max(200).nullish(), active: z13.boolean() })).max(500)
+  controllers: z14.array(z14.object({ number: z14.number().int().min(1).max(9999), note: z14.string().max(200).nullish(), active: z14.boolean() })).max(500)
 });
 async function exportSetup(q, actor, now) {
   const branch = await getBranch(q, actor.branchId);
   const [st, rules, pkgs, prods, ctrls] = await Promise.all([
-    q.select().from(stations).where(and16(eq16(stations.branchId, branch.id), isNull6(stations.archivedAt))),
+    q.select().from(stations).where(and16(eq16(stations.branchId, branch.id), isNull7(stations.archivedAt))),
     listCurrentRules(q, branch.id, now),
     q.select().from(packages).where(eq16(packages.branchId, branch.id)),
-    q.select().from(products).where(and16(eq16(products.branchId, branch.id), isNull6(products.archivedAt))),
+    q.select().from(products).where(and16(eq16(products.branchId, branch.id), isNull7(products.archivedAt))),
     q.select().from(controllers).where(eq16(controllers.branchId, branch.id))
   ]);
   const nameOf = new Map(st.map((s) => [s.id, s.name]));
@@ -4009,8 +4092,8 @@ async function importSetup(ctx2, actor, raw) {
   return mutate(ctx2, actor, async (tx, record) => {
     const now = new Date(ctx2.clock.now());
     const branchId = actor.branchId;
-    const [hasStation] = await tx.select({ id: stations.id }).from(stations).where(and16(eq16(stations.branchId, branchId), isNull6(stations.archivedAt))).limit(1);
-    const [hasProduct] = await tx.select({ id: products.id }).from(products).where(and16(eq16(products.branchId, branchId), isNull6(products.archivedAt))).limit(1);
+    const [hasStation] = await tx.select({ id: stations.id }).from(stations).where(and16(eq16(stations.branchId, branchId), isNull7(stations.archivedAt))).limit(1);
+    const [hasProduct] = await tx.select({ id: products.id }).from(products).where(and16(eq16(products.branchId, branchId), isNull7(products.archivedAt))).limit(1);
     const [hasSession] = await tx.select({ id: sessions.id }).from(sessions).where(eq16(sessions.branchId, branchId)).limit(1);
     const [hasPayment] = await tx.select({ id: payments.id }).from(payments).where(eq16(payments.branchId, branchId)).limit(1);
     if (hasStation || hasProduct || hasSession || hasPayment) {
@@ -4081,7 +4164,7 @@ async function importSetup(ctx2, actor, raw) {
 
 // src/services/customers.ts
 import { and as and17, count, eq as eq17, isNotNull as isNotNull2, max as max2 } from "drizzle-orm";
-import { z as z14 } from "zod";
+import { z as z15 } from "zod";
 async function listCustomers(q, orgId, branchId) {
   const rows = await q.select({ id: customers.id, name: customers.name, phone: customers.phone, notes: customers.notes, createdAt: customers.createdAt }).from(customers).where(and17(eq17(customers.orgId, orgId), isNotNull2(customers.phone)));
   const visits = await q.select({ customerId: sessions.customerId, visits: count(), last: max2(sessions.startedAt) }).from(sessions).where(and17(eq17(sessions.branchId, branchId), isNotNull2(sessions.customerId))).groupBy(sessions.customerId);
@@ -4099,10 +4182,10 @@ async function listCustomers(q, orgId, branchId) {
     freeAvailable: f.get(c.id) ?? 0
   })).sort((a, b) => (b.lastVisitAt ?? b.createdAt) - (a.lastVisitAt ?? a.createdAt));
 }
-var createCustomerInput = z14.object({
-  phone: z14.string().trim().min(1).max(30),
-  name: z14.string().trim().max(80).nullish(),
-  notes: z14.string().trim().max(300).nullish()
+var createCustomerInput = z15.object({
+  phone: z15.string().trim().min(1).max(30),
+  name: z15.string().trim().max(80).nullish(),
+  notes: z15.string().trim().max(300).nullish()
 });
 async function createCustomer(ctx2, actor, raw) {
   const input = createCustomerInput.parse(raw);
@@ -4115,9 +4198,9 @@ async function createCustomer(ctx2, actor, raw) {
     return c;
   });
 }
-var updateCustomerInput = z14.object({
-  name: z14.string().trim().min(1).max(80).optional(),
-  notes: z14.string().trim().max(300).nullish()
+var updateCustomerInput = z15.object({
+  name: z15.string().trim().min(1).max(80).optional(),
+  notes: z15.string().trim().max(300).nullish()
 });
 async function updateCustomer(ctx2, actor, id, raw) {
   const input = updateCustomerInput.parse(raw);
@@ -4133,29 +4216,29 @@ async function updateCustomer(ctx2, actor, id, raw) {
 }
 
 // src/services/stock.ts
-import { and as and18, asc as asc8, desc as desc4, eq as eq18, inArray as inArray13, isNull as isNull7, sql as sql7 } from "drizzle-orm";
-import { z as z15 } from "zod";
-var receiveLine = z15.object({
+import { and as and18, asc as asc9, desc as desc4, eq as eq18, inArray as inArray13, isNull as isNull8, sql as sql7 } from "drizzle-orm";
+import { z as z16 } from "zod";
+var receiveLine = z16.object({
   /** An existing product… */
-  productId: z15.uuid().nullish(),
+  productId: z16.uuid().nullish(),
   /** …or a new one created on the spot. */
-  newProduct: z15.object({ name: z15.string().trim().min(1).max(60), category: z15.string().trim().min(1).max(40) }).nullish(),
-  cartons: z15.number().int().min(1).max(500),
+  newProduct: z16.object({ name: z16.string().trim().min(1).max(60), category: z16.string().trim().min(1).max(40) }).nullish(),
+  cartons: z16.number().int().min(1).max(500),
   /** Pieces in one carton. */
-  packSize: z15.number().int().min(1).max(1e3),
+  packSize: z16.number().int().min(1).max(1e3),
   /** Selling price per piece (minor units). Absent = keep the current price. */
-  price: z15.number().int().min(0).nullish()
+  price: z16.number().int().min(0).nullish()
 }).refine((l) => !!l.productId !== !!l.newProduct, { message: "Choose a product or name a new one" });
-var receiveStockInput = z15.object({
-  lines: z15.array(receiveLine).min(1).max(50),
-  note: z15.string().trim().max(200).nullish()
+var receiveStockInput = z16.object({
+  lines: z16.array(receiveLine).min(1).max(50),
+  note: z16.string().trim().max(200).nullish()
 });
-var adjustStockInput = z15.object({
-  countedQty: z15.number().int().min(0).max(1e6),
-  reason: z15.string().trim().max(200).nullish()
+var adjustStockInput = z16.object({
+  countedQty: z16.number().int().min(0).max(1e6),
+  reason: z16.string().trim().max(200).nullish()
 });
 async function listStock(q, branchId) {
-  return q.select().from(products).where(and18(eq18(products.branchId, branchId), eq18(products.active, true), isNull7(products.archivedAt))).orderBy(desc4(products.trackStock), asc8(products.category), asc8(products.sort), asc8(products.name));
+  return q.select().from(products).where(and18(eq18(products.branchId, branchId), eq18(products.active, true), isNull8(products.archivedAt))).orderBy(desc4(products.trackStock), asc9(products.category), asc9(products.sort), asc9(products.name));
 }
 async function receiveStock(ctx2, actor, raw) {
   const input = receiveStockInput.parse(raw);
@@ -4167,7 +4250,7 @@ async function receiveStock(ctx2, actor, raw) {
     for (const line of input.lines) {
       let productId = line.productId ?? null;
       if (!productId) {
-        const [same] = await tx.select({ id: products.id }).from(products).where(and18(eq18(products.branchId, branch.id), isNull7(products.archivedAt), sql7`lower(${products.name}) = lower(${line.newProduct.name})`));
+        const [same] = await tx.select({ id: products.id }).from(products).where(and18(eq18(products.branchId, branch.id), isNull8(products.archivedAt), sql7`lower(${products.name}) = lower(${line.newProduct.name})`));
         if (same) throw new DomainError("name_taken", "A product with this name already exists \u2014 pick it from the list");
         productId = newId();
         await tx.insert(products).values({
@@ -4183,7 +4266,7 @@ async function receiveStock(ctx2, actor, raw) {
         });
         await record({ type: "product.created", entity: "product", entityId: productId, payload: { ...line.newProduct, price: line.price ?? 0 } });
       }
-      const [p] = await tx.select().from(products).where(and18(eq18(products.id, productId), eq18(products.branchId, branch.id), isNull7(products.archivedAt)));
+      const [p] = await tx.select().from(products).where(and18(eq18(products.id, productId), eq18(products.branchId, branch.id), isNull8(products.archivedAt)));
       if (!p) throw notFound("product");
       const added = line.cartons * line.packSize;
       const [{ stockQty } = { stockQty: 0 }] = await tx.update(products).set({
@@ -4269,24 +4352,24 @@ async function listMovements(q, branchId, opts) {
 }
 
 // src/services/reservations.ts
-import { and as and19, asc as asc9, eq as eq19, gte as gte5, inArray as inArray14, isNull as isNull8, lt as lt6 } from "drizzle-orm";
-import { z as z16 } from "zod";
-var createReservationInput = z16.object({
-  stationId: z16.uuid(),
-  startAt: z16.number().int(),
-  minutes: z16.number().int().min(15).max(24 * 60),
-  mode: z16.string().min(1).max(40),
-  customerName: z16.string().trim().min(1).max(80),
-  customerPhone: z16.string().trim().max(30).nullish(),
-  deposit: z16.object({ amount: z16.number().int().min(1), method: z16.enum(["cash", "card"]) }).nullish(),
-  note: z16.string().trim().max(300).nullish()
+import { and as and19, asc as asc10, eq as eq19, gte as gte5, inArray as inArray14, isNull as isNull9, lt as lt6 } from "drizzle-orm";
+import { z as z17 } from "zod";
+var createReservationInput = z17.object({
+  stationId: z17.uuid(),
+  startAt: z17.number().int(),
+  minutes: z17.number().int().min(15).max(24 * 60),
+  mode: z17.string().min(1).max(40),
+  customerName: z17.string().trim().min(1).max(80),
+  customerPhone: z17.string().trim().max(30).nullish(),
+  deposit: z17.object({ amount: z17.number().int().min(1), method: z17.enum(["cash", "card"]) }).nullish(),
+  note: z17.string().trim().max(300).nullish()
 });
-var cancelReservationInput = z16.object({
-  refundMethod: z16.enum(["cash", "card"]).default("cash"),
-  reason: z16.string().trim().max(200).nullish()
+var cancelReservationInput = z17.object({
+  refundMethod: z17.enum(["cash", "card"]).default("cash"),
+  reason: z17.string().trim().max(200).nullish()
 });
-var refundReservationInput = z16.object({
-  method: z16.enum(["cash", "card"]).default("cash")
+var refundReservationInput = z17.object({
+  method: z17.enum(["cash", "card"]).default("cash")
 });
 var like2 = (r) => ({
   startAt: r.startAt.getTime(),
@@ -4435,11 +4518,11 @@ async function listReservations(q, branchId, from, to) {
   return q.select().from(reservations).where(
     and19(
       eq19(reservations.branchId, branchId),
-      isNull8(reservations.archivedAt),
+      isNull9(reservations.archivedAt),
       gte5(reservations.startAt, new Date(from)),
       lt6(reservations.startAt, new Date(to))
     )
-  ).orderBy(asc9(reservations.startAt));
+  ).orderBy(asc10(reservations.startAt));
 }
 async function sweepNoShows(ctx2, branchId) {
   const now = ctx2.clock.now();
@@ -4456,12 +4539,12 @@ async function sweepNoShows(ctx2, branchId) {
 }
 
 // src/services/withdrawals.ts
-import { and as and20, asc as asc10, eq as eq20 } from "drizzle-orm";
-import { z as z17 } from "zod";
-var withdrawalInput = z17.object({
-  amount: z17.number().int().min(1),
+import { and as and20, asc as asc11, eq as eq20 } from "drizzle-orm";
+import { z as z18 } from "zod";
+var withdrawalInput = z18.object({
+  amount: z18.number().int().min(1),
   /** Who took it / what for ("the accountant"). */
-  note: z17.string().trim().max(200).nullish()
+  note: z18.string().trim().max(200).nullish()
 });
 async function createWithdrawal(ctx2, actor, raw) {
   const input = withdrawalInput.parse(raw);
@@ -4485,7 +4568,7 @@ async function createWithdrawal(ctx2, actor, raw) {
     return { id, expectedCash: summary.expectedCash - input.amount };
   });
 }
-var voidWithdrawalInput = z17.object({ reason: z17.string().trim().max(200).nullish() });
+var voidWithdrawalInput = z18.object({ reason: z18.string().trim().max(200).nullish() });
 async function voidWithdrawal(ctx2, actor, id, raw) {
   const input = voidWithdrawalInput.parse(raw ?? {});
   return mutate(ctx2, actor, async (tx, record) => {
@@ -4508,12 +4591,12 @@ async function listWithdrawals(q, branchId, day) {
     status: cashWithdrawals.status,
     createdAt: cashWithdrawals.createdAt,
     userName: users.name
-  }).from(cashWithdrawals).leftJoin(users, eq20(users.id, cashWithdrawals.createdBy)).where(and20(eq20(cashWithdrawals.branchId, branchId), eq20(cashWithdrawals.businessDay, day), eq20(cashWithdrawals.status, "active"))).orderBy(asc10(cashWithdrawals.createdAt));
+  }).from(cashWithdrawals).leftJoin(users, eq20(users.id, cashWithdrawals.createdBy)).where(and20(eq20(cashWithdrawals.branchId, branchId), eq20(cashWithdrawals.businessDay, day), eq20(cashWithdrawals.status, "active"))).orderBy(asc11(cashWithdrawals.createdAt));
   return rows.map((r) => ({ ...r, userName: r.userName ?? "", createdAt: r.createdAt.getTime() }));
 }
 
 // src/app.ts
-var idParam = z18.object({ id: z18.uuid() });
+var idParam = z19.object({ id: z19.uuid() });
 async function buildApp(ctx2) {
   const app2 = Fastify({
     logger: ctx2.config.mode === "cloud" ? true : { level: "warn" },
@@ -4615,17 +4698,17 @@ async function buildApp(ctx2) {
   });
   app2.get("/api/auth/staff", strict, async (req) => {
     requireAccess(req);
-    const { branchId } = z18.object({ branchId: z18.uuid() }).parse(req.query);
+    const { branchId } = z19.object({ branchId: z19.uuid() }).parse(req.query);
     const [b] = await ctx2.db.select({ orgId: branches.orgId }).from(branches).where(eq21(branches.id, branchId));
     if (!b) throw notFound("branch");
-    const staff = await ctx2.db.select({ id: users.id, name: users.name, role: users.role }).from(users).where(and21(eq21(users.orgId, b.orgId), eq21(users.active, true), or4(isNull9(users.branchId), eq21(users.branchId, branchId)))).orderBy(users.name);
+    const staff = await ctx2.db.select({ id: users.id, name: users.name, role: users.role }).from(users).where(and21(eq21(users.orgId, b.orgId), eq21(users.active, true), or4(isNull10(users.branchId), eq21(users.branchId, branchId)))).orderBy(users.name);
     const open = await ctx2.db.select({ by: sessions.createdBy, n: sql8`count(*)::int` }).from(sessions).where(and21(eq21(sessions.branchId, branchId), eq21(sessions.status, "running"))).groupBy(sessions.createdBy);
     const openOf = new Map(open.map((r) => [r.by, Number(r.n)]));
     return staff.map((u) => ({ ...u, openDevices: openOf.get(u.id) ?? 0 }));
   });
   app2.post("/api/auth/login", strict, async (req) => {
     requireAccess(req);
-    const input = z18.object({ userId: z18.uuid(), branchId: z18.uuid(), pin: z18.string().min(4).max(8) }).parse(req.body);
+    const input = z19.object({ userId: z19.uuid(), branchId: z19.uuid(), pin: z19.string().min(4).max(8) }).parse(req.body);
     const wait = checkLockout(input.userId, now());
     if (wait > 0) throw new HttpError(429, "locked", "Too many wrong PINs, try again later", { retryInMs: wait });
     const [u] = await ctx2.db.select().from(users).where(eq21(users.id, input.userId));
@@ -4642,7 +4725,11 @@ async function buildApp(ctx2) {
   app2.get("/api/me", route(null, async (_req, actor) => actor));
   app2.get("/api/floor", route("floor.view", async (_req, actor) => floorSnapshot(ctx2.db, actor.branchId, now())));
   app2.post("/api/sessions", route("session.manage", async (req, actor) => startSession(ctx2, actor, req.body)));
-  app2.post("/api/sessions/:id/action", route("session.manage", async (req, actor) => sessionAction(ctx2, actor, id(req), req.body)));
+  app2.post("/api/sessions/:id/action", route("session.manage", async (req, actor) => {
+    if (req.body?.type === "end") throw new DomainError("pay_or_cancel", "Take the payment or cancel the session");
+    return sessionAction(ctx2, actor, id(req), req.body);
+  }));
+  app2.post("/api/stations/:id/name", route("session.manage", async (req, actor) => nameStation(ctx2, actor, id(req), req.body)));
   app2.post("/api/sessions/:id/customer", route("session.manage", async (req, actor) => setSessionCustomer(ctx2, actor, id(req), req.body)));
   app2.post("/api/sessions/:id/time", route("session.manage", async (req, actor) => adjustSessionTime(ctx2, actor, id(req), req.body)));
   app2.post("/api/sessions/:id/plan", route("session.manage", async (req, actor) => setPlan(ctx2, actor, id(req), req.body)));
@@ -4662,7 +4749,7 @@ async function buildApp(ctx2) {
     route("floor.view", async (req, actor) => {
       const branch = await getBranch(ctx2.db, actor.branchId);
       const s = await getSession(ctx2.db, branch.id, id(req));
-      const { session: _s, timeline, ...bill } = await sessionBill(ctx2.db, branch, s, now());
+      const { session: _s, timeline, ...bill } = await sessionBill(ctx2.db, branch, s, now(), Number(req.query.at) || null);
       const who = await billCustomer(ctx2.db, branch, s, bill.time);
       return { ...bill, ...who, timeline, session: { ...s, startedAt: s.startedAt.getTime(), endedAt: s.endedAt?.getTime() ?? null } };
     })
@@ -4676,14 +4763,14 @@ async function buildApp(ctx2) {
   app2.get(
     "/api/bills",
     route("reports.view", async (req, actor) => {
-      const { day } = z18.object({ day: z18.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).parse(req.query);
+      const { day } = z19.object({ day: z19.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).parse(req.query);
       return ctx2.db.select().from(bills).where(and21(eq21(bills.branchId, actor.branchId), eq21(bills.businessDay, day))).orderBy(desc5(bills.number));
     })
   );
   app2.get(
     "/api/reservations",
     route("floor.view", async (req, actor) => {
-      const q = z18.object({ from: z18.coerce.number().int().optional(), to: z18.coerce.number().int().optional() }).parse(req.query);
+      const q = z19.object({ from: z19.coerce.number().int().optional(), to: z19.coerce.number().int().optional() }).parse(req.query);
       const from = q.from ?? now() - 12 * 60 * MINUTE;
       const to = q.to ?? from + 7 * 24 * 60 * MINUTE;
       const rows = await listReservations(ctx2.db, actor.branchId, from, to);
@@ -4701,7 +4788,7 @@ async function buildApp(ctx2) {
   app2.get(
     "/api/withdrawals",
     route("reports.view", async (req, actor) => {
-      const { day } = z18.object({ day: z18.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).parse(req.query);
+      const { day } = z19.object({ day: z19.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).parse(req.query);
       return listWithdrawals(ctx2.db, actor.branchId, day);
     })
   );
@@ -4711,14 +4798,14 @@ async function buildApp(ctx2) {
   app2.get(
     "/api/reports/day",
     route("reports.view", async (req, actor) => {
-      const { day } = z18.object({ day: z18.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }).parse(req.query);
+      const { day } = z19.object({ day: z19.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }).parse(req.query);
       return dayReport(ctx2.db, actor.branchId, day ?? null, now());
     })
   );
   app2.post("/api/ledger/reset", route("settings.manage", async (req, actor) => resetLedger(ctx2, actor, req.body)));
   app2.post("/api/ledger/manual-entry", route("reports.view", async (req, actor) => addManualEntry(ctx2, actor, req.body)));
   app2.post("/api/days/close", route("day.close", async (req, actor) => closeDay(ctx2, actor, req.body)));
-  const dayQuery = z18.object({ day: z18.string().regex(/^\d{4}-\d{2}-\d{2}$/) });
+  const dayQuery = z19.object({ day: z19.string().regex(/^\d{4}-\d{2}-\d{2}$/) });
   app2.get(
     "/api/reports/sessions",
     route("reports.view", async (req, actor) => sessionsLog(ctx2.db, actor.branchId, dayQuery.parse(req.query).day))
@@ -4726,14 +4813,14 @@ async function buildApp(ctx2) {
   app2.get(
     "/api/reports/month",
     route("reports.view", async (req, actor) => {
-      const { month } = z18.object({ month: z18.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) }).parse(req.query);
+      const { month } = z19.object({ month: z19.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/) }).parse(req.query);
       return monthReport(ctx2.db, actor.branchId, month);
     })
   );
   app2.get(
     "/api/reports/range",
     route("reports.view", async (req, actor) => {
-      const { from, to } = z18.object({ from: z18.string().regex(/^\d{4}-\d{2}-\d{2}$/), to: z18.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).parse(req.query);
+      const { from, to } = z19.object({ from: z19.string().regex(/^\d{4}-\d{2}-\d{2}$/), to: z19.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).parse(req.query);
       return rangeReport(ctx2.db, actor.branchId, from, to);
     })
   );
@@ -4753,7 +4840,7 @@ async function buildApp(ctx2) {
   app2.get(
     "/api/stock/movements",
     route("stock.view", async (req, actor) => {
-      const q = z18.object({ productId: z18.uuid().optional(), limit: z18.coerce.number().int().min(1).max(500).default(100) }).parse(req.query);
+      const q = z19.object({ productId: z19.uuid().optional(), limit: z19.coerce.number().int().min(1).max(500).default(100) }).parse(req.query);
       return listMovements(ctx2.db, actor.branchId, q);
     })
   );
@@ -4791,7 +4878,7 @@ async function buildApp(ctx2) {
   app2.get(
     "/api/audit",
     route("audit.view", async (req, actor) => {
-      const { limit, before } = z18.object({ limit: z18.coerce.number().int().min(1).max(500).default(100), before: z18.coerce.number().int().optional() }).parse(req.query);
+      const { limit, before } = z19.object({ limit: z19.coerce.number().int().min(1).max(500).default(100), before: z19.coerce.number().int().optional() }).parse(req.query);
       const rows = await ctx2.db.select().from(events).where(eq21(events.branchId, actor.branchId)).orderBy(desc5(events.createdAt)).limit(limit);
       const filtered = before ? rows.filter((r) => r.createdAt.getTime() < before) : rows;
       const ids = [...new Set(filtered.flatMap((r) => [r.actorId, r.approvedBy]).filter((x) => !!x))];
@@ -4812,9 +4899,18 @@ async function buildApp(ctx2) {
       const body = readFileSync(assetLinks, "utf8");
       app2.get("/.well-known/assetlinks.json", async (_req, reply) => reply.type("application/json").send(body));
     }
-    await app2.register(fastifyStatic, { root: dist, wildcard: false });
+    await app2.register(fastifyStatic, {
+      root: dist,
+      wildcard: false,
+      // Built files carry a hash in their name: a device downloads each one once. The page itself is always asked for.
+      cacheControl: false,
+      setHeaders: (res, file) => {
+        const hashed = path.relative(dist, file).startsWith(`assets${path.sep}`);
+        res.header("cache-control", hashed ? "public, max-age=31536000, immutable" : "no-cache");
+      }
+    });
     app2.setNotFoundHandler((req, reply) => {
-      if (req.url.startsWith("/api/") || req.url.startsWith("/ws")) {
+      if (req.url.startsWith("/api/") || req.url.startsWith("/ws") || req.url.startsWith("/assets/")) {
         return reply.status(404).send({ code: "not_found", message: "Not found" });
       }
       return reply.sendFile("index.html");
@@ -4960,32 +5056,17 @@ function attachRealtime(server, ctx2) {
 }
 
 // src/scheduler.ts
-import { and as and22, eq as eq22 } from "drizzle-orm";
 async function tick(ctx2, log2 = () => {
 }) {
-  const all = await ctx2.db.select({ id: branches.id, orgId: branches.orgId }).from(branches);
+  const all = await ctx2.db.select({ id: branches.id }).from(branches);
   for (const b of all) {
     try {
       if (await autoRollover(ctx2, b.id)) log2(`day rolled over for branch ${b.id}`);
       const n = await sweepNoShows(ctx2, b.id);
       if (n) log2(`${n} reservation(s) marked no-show`);
       await sweepCharged(ctx2, b.id);
-      await autoEndFixed(ctx2, b.id, b.orgId);
     } catch (err) {
       log2(`scheduler failed for branch ${b.id}`, err);
-    }
-  }
-}
-async function autoEndFixed(ctx2, branchId, orgId) {
-  const branch = await getBranch(ctx2.db, branchId);
-  if (!branch.settings.billing.autoEndFixed) return;
-  const now = ctx2.clock.now();
-  const running = await ctx2.db.select().from(sessions).where(and22(eq22(sessions.branchId, branchId), eq22(sessions.status, "running"), eq22(sessions.kind, "fixed")));
-  const segs = await loadSegments(ctx2.db, running.map((s) => s.id));
-  for (const s of running) {
-    const state = liveState(toTimeline(s, segs.get(s.id) ?? []), now, branch.settings.billing.endingSoonMinutes);
-    if (state.status === "overtime") {
-      await sessionAction(ctx2, { id: SYSTEM_ID, orgId, branchId, role: "manager", name: "system" }, s.id, { type: "end" });
     }
   }
 }
@@ -5025,10 +5106,9 @@ async function seedIfEmpty(db, opts) {
     settings.billing.roundingMinutes = 5;
   } else {
     settings.billing.graceMinutes = 1;
-    settings.billing.minimumMinutes = 60;
     settings.billing.roundingMinutes = 60;
-    settings.billing.roundingMode = "up";
-    settings.billing.roundingThresholdMinutes = 20;
+    settings.billing.roundingMode = "after";
+    settings.billing.roundingThresholdMinutes = 40;
   }
   settings.checkout.cashRounding = 50;
   settings.checkout.refundApprovalAbove = 2e3;

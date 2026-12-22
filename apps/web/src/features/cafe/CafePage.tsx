@@ -54,7 +54,7 @@ export function CafePage() {
 
       {/* Phone: a bar above the tabs with the total; it opens the order to pay. */}
       {cart.count > 0 && (
-        <div className="fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-20 border-t border-line bg-surface-1/95 p-3 backdrop-blur lg:hidden">
+        <div className="fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-20 border-t border-line bg-surface-1 p-3 lg:hidden">
           <Button variant="primary" size="lg" block icon={<ShoppingBag className="size-5" />} onClick={() => setPhoneOpen(true)}>
             {t('cafe.order')} · <Num>{cart.count}</Num> · {f.money(total)}
           </Button>

@@ -2,6 +2,7 @@ import {
   computeTimeBill,
   isHolding,
   liveState,
+  pricedAs,
   pricePackageSchema,
   pricingRuleSchema,
   quoteRate,
@@ -9,7 +10,7 @@ import {
   type LiveStatus,
   type TimeBill,
 } from '@lounge/core';
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import type { Floor, FloorSession, Reservation, Station } from './types';
 
 export type UiStatus = 'free' | 'active' | 'ending' | 'overtime' | 'paused' | 'reserved' | 'off';
@@ -27,24 +28,24 @@ export interface StationView {
 
 /** Billing context built once per floor snapshot (rules & packages validated by the same schemas as the server). */
 export function useBillingContext(floor: Floor | undefined): BillingContext | null {
+  const rawRules = floor?.rules;
+  const rawPackages = floor?.packages;
+  const stations = floor?.stations;
+  const tz = floor?.branch.timezone;
+  const policy = floor?.branch.settings.billing;
+  // Unchanged parts keep their identity between refetches, so this is rebuilt only when a price or a station changes.
   return useMemo(() => {
-    if (!floor) return null;
-    const rules = floor.rules.flatMap((r) => {
+    if (!rawRules || !rawPackages || !stations || !tz || !policy) return null;
+    const rules = rawRules.flatMap((r) => {
       const p = pricingRuleSchema.safeParse(r);
       return p.success ? [p.data] : [];
     });
-    const packages = floor.packages.flatMap((r) => {
+    const packages = rawPackages.flatMap((r) => {
       const p = pricePackageSchema.safeParse(r);
       return p.success ? [p.data] : [];
     });
-    return {
-      tz: floor.branch.timezone,
-      stations: Object.fromEntries(floor.stations.map((s) => [s.id, { id: s.id, type: s.type, tier: s.tier }])),
-      rules,
-      packages,
-      policy: floor.branch.settings.billing,
-    };
-  }, [floor]);
+    return { tz, stations: Object.fromEntries(stations.map((s) => [s.id, { id: s.id, type: s.type, tier: s.tier }])), rules, packages, policy };
+  }, [rawRules, rawPackages, stations, tz, policy]);
 }
 
 export function sessionBill(s: FloorSession, ctx: BillingContext, now: number): TimeBill | null {
@@ -91,5 +92,38 @@ function mapLive(s: LiveStatus): UiStatus {
 }
 
 export function rateNow(ctx: BillingContext, station: Station, mode: string, now: number) {
-  return quoteRate(ctx.rules, { id: station.id, type: station.type, tier: station.tier }, mode, now, ctx.tz);
+  return quoteRate(ctx.rules, pricingStation(ctx, station), mode, now, ctx.tz);
+}
+
+/** VIP by its own class, or because the cashier named it VIP today. */
+export const isVip = (s: Station) => s.tier === 'vip' || !!s.priceAs;
+
+/** The station whose prices apply (see `priceAs`). */
+export const pricingStation = (ctx: BillingContext, s: Station) => pricedAs(ctx.stations, { id: s.id, type: s.type, tier: s.tier }, s.priceAs);
+
+/** Played / remaining time of a session at `now`: cheap enough for a clock that ticks every second. */
+export function sessionClock(s: FloorSession, now: number) {
+  return liveState({ kind: s.kind, plannedMinutes: s.plannedMinutes, packageId: s.packageId, segments: s.segments }, s.endedAt ?? now, 0);
+}
+
+/**
+ * Keeps yesterday's object for every station whose picture did not change, so memoized cards and
+ * rows skip their work. Seconds are not part of the picture (`<LiveTime>` shows them); captions that
+ * depend on the time of day get a new object once a minute.
+ */
+export function useStableViews(views: StationView[], now: number): StationView[] {
+  const prev = useRef(new Map<string, { key: unknown[]; view: StationView }>());
+  return useMemo(() => {
+    const next = new Map<string, { key: unknown[]; view: StationView }>();
+    const out = views.map((view) => {
+      const minute = view.session || view.reservation ? Math.floor(now / 60_000) : 0;
+      const key = [view.station, view.session, view.reservation, view.holding, view.status, view.bill?.total, view.bill && Math.round(view.bill.billableMs / 60_000), minute];
+      const old = prev.current.get(view.station.id);
+      const entry = old && old.key.every((k, i) => k === key[i]) ? old : { key, view };
+      next.set(view.station.id, entry);
+      return entry.view;
+    });
+    prev.current = next;
+    return out;
+  }, [views, now]);
 }

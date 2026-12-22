@@ -2,7 +2,7 @@ import { DomainError } from '@lounge/core';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { mutate, type AppContext, type Record_ } from '../context';
-import type { Q } from '../db';
+import type { Q, Tx } from '../db';
 import { orderItems, orders, products, sessions, stockMovements } from '../db/schema';
 import type { Actor } from '../lib/auth';
 import { notFound } from '../lib/errors';
@@ -146,25 +146,40 @@ export async function voidOrderItem(ctx: AppContext, actor: Actor, itemId: strin
       `void ${row.item.qty}× ${row.item.name}`,
     );
 
+    await voidItems(tx, record, branch, actor, [{ ...row.item, orderId: row.order.id }], { reason: input.reason, approvedBy, now });
+    return { id: itemId };
+  });
+}
+
+/** Cancel ordered items: they leave the bill, tracked ones go back to the stock, an emptied order is void. */
+export async function voidItems(
+  tx: Tx,
+  record: Record_,
+  branch: Branch,
+  actor: Actor,
+  items: { id: string; orderId: string; productId: string; name: string; qty: number; unitPrice: number }[],
+  o: { reason: string; approvedBy: string | null; now: number },
+) {
+  for (const item of items) {
     await tx
       .update(orderItems)
-      .set({ voided: true, voidReason: input.reason, voidedBy: actor.id, voidedAt: new Date(now) })
-      .where(eq(orderItems.id, itemId));
+      .set({ voided: true, voidReason: o.reason, voidedBy: actor.id, voidedAt: new Date(o.now) })
+      .where(eq(orderItems.id, item.id));
 
-    const [p] = await tx.select().from(products).where(eq(products.id, row.item.productId));
+    const [p] = await tx.select().from(products).where(eq(products.id, item.productId));
     if (p?.trackStock) {
       await tx
         .update(products)
-        .set({ stockQty: sql`${products.stockQty} + ${row.item.qty}` })
+        .set({ stockQty: sql`${products.stockQty} + ${item.qty}` })
         .where(eq(products.id, p.id));
       await tx.insert(stockMovements).values({
         id: newId(),
         branchId: branch.id,
         productId: p.id,
-        delta: row.item.qty,
+        delta: item.qty,
         reason: 'void',
-        refId: row.order.id,
-        businessDay: await currentDay(tx, branch, now),
+        refId: item.orderId,
+        businessDay: await currentDay(tx, branch, o.now),
         createdBy: actor.id,
       });
     }
@@ -173,19 +188,18 @@ export async function voidOrderItem(ctx: AppContext, actor: Actor, itemId: strin
     const remaining = await tx
       .select({ id: orderItems.id })
       .from(orderItems)
-      .where(and(eq(orderItems.orderId, row.order.id), eq(orderItems.voided, false)));
+      .where(and(eq(orderItems.orderId, item.orderId), eq(orderItems.voided, false)));
     if (remaining.length === 0) {
-      await tx.update(orders).set({ status: 'void', updatedAt: new Date(now) }).where(eq(orders.id, row.order.id));
+      await tx.update(orders).set({ status: 'void', updatedAt: new Date(o.now) }).where(eq(orders.id, item.orderId));
     }
 
     await record({
       type: 'order.item_voided',
       entity: 'order',
-      entityId: row.order.id,
-      payload: { itemId, name: row.item.name, qty: row.item.qty, amount: row.item.qty * row.item.unitPrice },
-      approvedBy,
-      reason: input.reason,
+      entityId: item.orderId,
+      payload: { itemId: item.id, name: item.name, qty: item.qty, amount: item.qty * item.unitPrice },
+      approvedBy: o.approvedBy,
+      reason: o.reason,
     });
-    return { id: itemId };
-  });
+  }
 }

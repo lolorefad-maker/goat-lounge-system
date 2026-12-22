@@ -62,7 +62,7 @@ describe('delete: products, stations, controllers, bookings', () => {
     expect((await h.api('DELETE', `/api/settings/stations/${id}`, undefined, owner())).json.code).toBe('station_has_session');
 
     // Ended but not paid yet: still not.
-    expect((await h.api('POST', `/api/sessions/${s.json.id}/action`, { type: 'end' }, h.tokens.cashier)).status).toBe(200);
+    expect((await h.endUnpaid(s.json.id)).status).toBe(200);
     expect((await h.api('DELETE', `/api/settings/stations/${id}`, undefined, owner())).json.code).toBe('station_has_session');
     await settle(s.json.id);
 

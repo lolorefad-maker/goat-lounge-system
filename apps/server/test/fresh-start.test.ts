@@ -36,11 +36,11 @@ describe('fresh start with devices playing', () => {
     const playing = await start('PS-02');
     const unpaid = await start('PS-03');
     h.advance(30);
-    await h.api('POST', `/api/sessions/${unpaid.json.id}/action`, { type: 'end' }, cashier());
+    await h.endUnpaid(unpaid.json.id);
 
     // 1) Remove the open devices, owner, no bill.
     for (const s of (await h.floor()).sessions as Json[]) {
-      if (s.status === 'running') expect((await h.api('POST', `/api/sessions/${s.id}/action`, { type: 'end' }, owner())).status).toBe(200);
+      if (s.status === 'running') expect((await h.endUnpaid(s.id)).status).toBe(200);
       expect((await h.api('POST', `/api/sessions/${s.id}/void`, { reason: 'بداية من الصفر' }, owner())).status).toBe(200);
     }
     expect((await h.floor()).sessions).toEqual([]);
@@ -78,7 +78,7 @@ describe('who is working: open devices under each name', () => {
     const b = await start('PS-05');
     expect(await of('cashier')).toBe(base + 2);
     expect(await of('waiter')).toBe(0);
-    await h.api('POST', `/api/sessions/${a.json.id}/action`, { type: 'end' }, h.tokens.cashier);
+    await h.endUnpaid(a.json.id);
     expect(await of('cashier')).toBe(base + 1);
     expect(b.status).toBe(200);
   });

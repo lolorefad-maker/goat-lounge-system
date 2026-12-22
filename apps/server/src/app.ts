@@ -45,6 +45,7 @@ import {
   setControllerBroken,
 } from './services/controllers';
 import { addSessionPayment, adjustSessionTime, reopenSession, sessionAction, sessionBill, setPlan, setSessionCustomer, startSession, voidSession } from './services/sessions';
+import { nameStation } from './services/stations';
 import {
   deleteProduct,
   deleteStation,
@@ -239,7 +240,12 @@ export async function buildApp(ctx: AppContext) {
 
   // ------------------------------------------------------------------ sessions
   app.post('/api/sessions', route('session.manage', async (req, actor) => startSession(ctx, actor, req.body)));
-  app.post('/api/sessions/:id/action', route('session.manage', async (req, actor) => sessionAction(ctx, actor, id(req), req.body)));
+  app.post('/api/sessions/:id/action', route('session.manage', async (req, actor) => {
+    // A device is never "ended, to be paid later": it is paid (checkout ends it) or cancelled (void).
+    if ((req.body as { type?: unknown } | null)?.type === 'end') throw new DomainError('pay_or_cancel', 'Take the payment or cancel the session');
+    return sessionAction(ctx, actor, id(req), req.body);
+  }));
+  app.post('/api/stations/:id/name', route('session.manage', async (req, actor) => nameStation(ctx, actor, id(req), req.body)));
   app.post('/api/sessions/:id/customer', route('session.manage', async (req, actor) => setSessionCustomer(ctx, actor, id(req), req.body)));
   app.post('/api/sessions/:id/time', route('session.manage', async (req, actor) => adjustSessionTime(ctx, actor, id(req), req.body)));
   app.post('/api/sessions/:id/plan', route('session.manage', async (req, actor) => setPlan(ctx, actor, id(req), req.body)));
@@ -261,7 +267,7 @@ export async function buildApp(ctx: AppContext) {
     route('floor.view', async (req, actor) => {
       const branch = await getBranch(ctx.db, actor.branchId);
       const s = await getSession(ctx.db, branch.id, id(req));
-      const { session: _s, timeline, ...bill } = await sessionBill(ctx.db, branch, s, now());
+      const { session: _s, timeline, ...bill } = await sessionBill(ctx.db, branch, s, now(), Number((req.query as { at?: string }).at) || null);
       const who = await billCustomer(ctx.db, branch, s, bill.time);
       return { ...bill, ...who, timeline, session: { ...s, startedAt: s.startedAt.getTime(), endedAt: s.endedAt?.getTime() ?? null } };
     }),
@@ -454,9 +460,18 @@ export async function buildApp(ctx: AppContext) {
       const body = readFileSync(assetLinks, 'utf8');
       app.get('/.well-known/assetlinks.json', async (_req, reply) => reply.type('application/json').send(body));
     }
-    await app.register(fastifyStatic, { root: dist, wildcard: false });
+    await app.register(fastifyStatic, {
+      root: dist,
+      wildcard: false,
+      // Built files carry a hash in their name: a device downloads each one once. The page itself is always asked for.
+      cacheControl: false,
+      setHeaders: (res, file) => {
+        const hashed = path.relative(dist, file).startsWith(`assets${path.sep}`);
+        res.header('cache-control', hashed ? 'public, max-age=31536000, immutable' : 'no-cache');
+      },
+    });
     app.setNotFoundHandler((req, reply) => {
-      if (req.url.startsWith('/api/') || req.url.startsWith('/ws')) {
+      if (req.url.startsWith('/api/') || req.url.startsWith('/ws') || req.url.startsWith('/assets/')) {
         return reply.status(404).send({ code: 'not_found', message: 'Not found' });
       }
       return reply.sendFile('index.html');

@@ -4,6 +4,9 @@ import { Dialog } from 'radix-ui';
 import type { ReactNode } from 'react';
 import { useT } from '../../i18n';
 
+// The dimmed layer is a plain element, not Dialog.Overlay: that one locks the page's scroll by changing
+// <body>, which restyles the whole page behind the window (slow on old devices). Only <main> scrolls here,
+// and it is under this layer, so there is nothing to lock.
 interface OverlayProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -26,7 +29,7 @@ export function Sheet({ open, onOpenChange, title, description, headerExtra, chi
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="anim-overlay fixed inset-0 z-40 bg-black/50 backdrop-blur-[2px]" />
+        <div aria-hidden data-state="open" className="anim-overlay fixed inset-0 z-40 bg-black/50" />
         <Dialog.Content
           className={clsx(
             'anim-sheet fixed z-50 flex flex-col bg-surface-1 shadow-[var(--shadow-float)] focus:outline-none',
@@ -96,7 +99,7 @@ export function Modal({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="anim-overlay fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px]" />
+        <div aria-hidden data-state="open" className="anim-overlay fixed inset-0 z-50 bg-black/60" />
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 pointer-events-none">
           <Dialog.Content
             className={clsx(

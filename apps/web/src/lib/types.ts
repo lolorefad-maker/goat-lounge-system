@@ -12,6 +12,8 @@ export interface Station {
   maintenance: boolean;
   maintenanceNote: string | null;
   active: boolean;
+  /** Named "VIP" on the floor today: priced as this VIP station (or 'tier:vip'). */
+  priceAs?: string | null;
 }
 
 export interface FloorSession {

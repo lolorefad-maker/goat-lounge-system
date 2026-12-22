@@ -66,6 +66,7 @@ export function toTimeline(s: SessionRow, segs: SegmentRow[]): SessionTimeline {
       paused: g.paused,
       startedAt: g.startedAt.getTime(),
       endedAt: g.endedAt ? g.endedAt.getTime() : null,
+      priceAs: g.priceAs,
     })),
   };
 }

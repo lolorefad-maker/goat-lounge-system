@@ -1,33 +1,35 @@
 import { controllerState } from '@lounge/core';
 import { clsx } from 'clsx';
-import { AlarmClock, BatteryCharging, CalendarPlus, CircleCheck, FileSpreadsheet, Gamepad, Gamepad2, Hourglass, LayoutGrid, Search, Wallet } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlarmClock, BatteryCharging, CalendarPlus, CircleCheck, Gamepad, Gamepad2, Hourglass, LayoutGrid, Wallet } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { TypeIcon } from '../../components/station/status';
 import { Button } from '../../components/ui/button';
-import { EmptyState, Kbd, Money, Num, Skeleton } from '../../components/ui/primitives';
+import { EmptyState, Money, Num, Skeleton } from '../../components/ui/primitives';
 import { toast } from 'sonner';
 import { toastError } from '../../components/ui/feedback';
 import { useT, type TKey } from '../../i18n';
 import { post } from '../../lib/api';
 import { can, useAuth } from '../../lib/auth';
-import { useNow } from '../../lib/clock';
+import { useSlowNow } from '../../lib/clock';
 import { useFmt } from '../../lib/format';
-import { rateNow, sessionBill, stationViews, useBillingContext, type StationView } from '../../lib/live';
+import { rateNow, sessionBill, isVip, stationViews, useBillingContext, useStableViews, type StationView } from '../../lib/live';
 import { useFloor } from '../../lib/queries';
 import type { FloorSession } from '../../lib/types';
 import { CheckoutDialog } from '../checkout/CheckoutDialog';
-import { NewReservation, ReservationDetails } from '../reservations/ReservationsPage';
 import { QuickDiscountBar, QuickDiscountButton } from './QuickDiscount';
-import { StationCard } from './StationCard';
 import { StationSheet } from './StationSheet';
 import { RewardsLink } from './RewardsLink';
 import { StockButton } from './StockButton';
 import { FloorSheetView } from './FloorSheetView';
+import { ForgetButton } from './ForgetSession';
+
+// Opened now and then: loaded with their first use.
+const NewReservation = lazy(() => import('../reservations/ReservationsPage').then((m) => ({ default: m.NewReservation })));
+const ReservationDetails = lazy(() => import('../reservations/ReservationsPage').then((m) => ({ default: m.ReservationDetails })));
 
 type Filter = 'all' | string;
 type StatusFilter = 'all' | 'playing' | 'free' | 'ending' | 'overtime';
-const NONE: number[] = [];
 const PLAYING = new Set(['active', 'paused', 'ending', 'overtime']);
 
 const matchesStatus = (f: StatusFilter, status: string) =>
@@ -38,7 +40,7 @@ export function FloorPage() {
   const role = useAuth((s) => s.user?.role);
   const f = useFmt();
   const floor = useFloor();
-  const now = useNow();
+  const now = useSlowNow(floor.data);
   const ctx = useBillingContext(floor.data);
   const [selected, setSelected] = useState<{ stationId?: string; sessionId?: string } | null>(null);
   const [checkoutId, setCheckoutId] = useState<string | null>(null);
@@ -47,12 +49,6 @@ export function FloorPage() {
   const [bookingId, setBookingId] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-  const [q, setQ] = useState('');
-  const [viewMode, setViewMode] = useState<'sheet' | 'cards'>(() => {
-    const saved = localStorage.getItem('goat_floor_view_mode');
-    return saved === 'cards' ? 'cards' : 'sheet';
-  });
-  const searchRef = useRef<HTMLInputElement>(null);
   const [params, setParams] = useSearchParams();
 
   // Deep link from a "time's up" alert: /floor?station=<id> opens that station's sheet.
@@ -65,49 +61,26 @@ export function FloorPage() {
     setParams(next, { replace: true });
   }, [params, setParams]);
 
-  const views = useMemo(() => (floor.data && ctx ? stationViews(floor.data, ctx, now) : []), [floor.data, ctx, now]);
+  const freshViews = useMemo(() => (floor.data && ctx ? stationViews(floor.data, ctx, now) : []), [floor.data, ctx, now]);
+  const views = useStableViews(freshViews, now);
   const unpaid = useMemo(() => floor.data?.sessions.filter((s) => s.status === 'ended') ?? [], [floor.data]);
-
-  // "/" focuses search (cashier keyboard flow), Esc clears it.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
-      if (e.key === '/' && !typing) {
-        e.preventDefault();
-        searchRef.current?.focus();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
 
   const filterOptions = useMemo(() => {
     const stations = floor.data?.stations ?? [];
     const opts: { value: Filter; label: string; icon?: string }[] = [{ value: 'all', label: t('common.all') }];
     for (const type of [...new Set(stations.map((s) => s.type))]) opts.push({ value: `type:${type}`, label: tk('types', type), icon: type });
-    if (stations.some((s) => s.tier === 'vip')) opts.push({ value: 'tier:vip', label: 'VIP' });
+    if (stations.some((s) => isVip(s))) opts.push({ value: 'tier:vip', label: 'VIP' });
     return opts;
   }, [floor.data, t, tk]);
 
   const visible = useMemo(() => {
-    const needle = q.trim().toLowerCase();
     return views.filter((v) => {
       if (filter.startsWith('type:') && v.station.type !== filter.slice(5)) return false;
-      if (filter.startsWith('tier:') && v.station.tier !== filter.slice(5)) return false;
+      if (filter === 'tier:vip' && !isVip(v.station)) return false;
       if (!matchesStatus(statusFilter, v.status)) return false;
-      if (needle && !v.station.name.toLowerCase().includes(needle) && !(v.session?.label ?? '').toLowerCase().includes(needle)) return false;
       return true;
     });
-  }, [views, filter, statusFilter, q]);
-
-  const zones = useMemo(() => {
-    const map = new Map<string, StationView[]>();
-    for (const v of visible) {
-      const z = v.station.zone || '';
-      map.set(z, [...(map.get(z) ?? []), v]);
-    }
-    return [...map.entries()];
-  }, [visible]);
+  }, [views, filter, statusFilter]);
 
   const counts = useMemo(() => {
     const c: Record<StatusFilter, number> = { all: views.length, playing: 0, free: 0, ending: 0, overtime: 0 };
@@ -126,7 +99,7 @@ export function FloorPage() {
         return [s.id, q ? f.rate(q.perHour) : null];
       }),
     );
-    // Every tick: a rule that starts or ends (a discount, a happy hour) must show within a second.
+    // Every step of the clock: a rule that starts or ends (a discount, a happy hour) must show at once.
   }, [ctx, floor.data, now, f]);
 
   const open = useCallback((stationId: string) => setSelected({ stationId }), []);
@@ -153,13 +126,14 @@ export function FloorPage() {
     },
     [t],
   );
-  const canPause = can.manageSessions(role);
+
+  const controllers = useMemo(() => floor.data?.controllers ?? [], [floor.data?.controllers]);
 
   const quickStart = useCallback(
     async (station: StationView['station'], kind: 'open' | 'fixed', minutes?: number, mode?: string, startedMinutesAgo?: number) => {
       try {
         const chosenMode = mode ?? station.modes[0] ?? 'single';
-        const readyControllerIds = (floor.data?.controllers ?? [])
+        const readyControllerIds = controllers
           .filter((c) => c.stationId === station.id && c.status === 'ready')
           .map((c) => c.id);
 
@@ -174,14 +148,14 @@ export function FloorPage() {
           controllerIds: readyControllerIds,
           startedMinutesAgo: startedMinutesAgo && startedMinutesAgo > 0 ? startedMinutesAgo : undefined,
         });
-        const modeLabel = chosenMode === 'multi' ? '4 Hands' : chosenMode === 'single' ? '2 Hands' : chosenMode;
+        const modeLabel = tk('modes', chosenMode);
         const lateNote = startedMinutesAgo && startedMinutesAgo > 0 ? ` (لعبوا ${startedMinutesAgo} د سابقاً)` : '';
         toast.success(`تم تشغيل ${station.name} (${modeLabel} - ${kind === 'fixed' ? `${minutes} دقيقة` : 'مفتوح'}${lateNote}) ✓`);
       } catch (err) {
         toastError(err);
       }
     },
-    [floor.data],
+    [controllers, tk],
   );
 
   const adjustTime = useCallback(
@@ -200,48 +174,18 @@ export function FloorPage() {
     async (sessionId: string, nextMode: string) => {
       try {
         await post(`/api/sessions/${sessionId}/action`, { type: 'mode', mode: nextMode });
-        const modeLabel = nextMode === 'multi' ? '4 Hands' : nextMode === 'single' ? '2 Hands' : nextMode;
+        const modeLabel = tk('modes', nextMode);
         toast.success(`تم تحويل الجلسة إلى (${modeLabel}) بنجاح ✓`);
       } catch (err) {
         toastError(err);
       }
     },
-    [],
+    [tk],
   );
 
-  const quickExtend = useCallback(
-    async (sessionId: string, currentPlanned: number | null, playedMinutes: number, addMinutes: number) => {
-      try {
-        const nextPlanned = currentPlanned ? currentPlanned + addMinutes : playedMinutes + addMinutes;
-        await post(`/api/sessions/${sessionId}/plan`, { plannedMinutes: nextPlanned });
-        toast.success(`تم تمديد الوقت +${addMinutes} دقيقة ✓`);
-      } catch (err) {
-        toastError(err);
-      }
-    },
-    [],
-  );
-
-  const quickCheckout = useCallback(
-    async (sessionId: string) => {
-      try {
-        await post(`/api/sessions/${sessionId}/action`, { type: 'end' });
-        setCheckoutId(sessionId);
-      } catch (err) {
-        toastError(err);
-      }
-    },
-    [],
-  );
-
-  const controllersByStation = useMemo(() => {
-    const map = new Map<string, number[]>();
-    for (const c of floor.data?.controllers ?? []) {
-      if (!c.stationId) continue;
-      map.set(c.stationId, [...(map.get(c.stationId) ?? []), c.number].sort((a, b) => a - b));
-    }
-    return map;
-  }, [floor.data]);
+  // "End" opens the bill. The device stops only when it is paid (or forgotten): closing the window keeps it playing.
+  const quickCheckout = useCallback((sessionId: string) => setCheckoutId(sessionId), []);
+  const openSession = useCallback((sessionId: string) => setSelected({ sessionId }), []);
 
   const ctrlCounts = useMemo(() => {
     let ready = 0;
@@ -283,7 +227,7 @@ export function FloorPage() {
         ))}
       </div>
 
-      {/* Awaiting payment */}
+      {/* Left unpaid by an older version (nothing is ended without paying any more): pay or forget. */}
       {unpaid.length > 0 && (
         <section aria-label={t('floor.unpaidTitle')}>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
@@ -311,20 +255,6 @@ export function FloorPage() {
       {/* Toolbar: find & filter on one side, the owner's tools on the other */}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
         <div className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-center">
-          <div className="relative sm:w-72 sm:shrink-0">
-            <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-faint" />
-            <input
-              ref={searchRef}
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              onKeyDown={(e) => e.key === 'Escape' && (setQ(''), e.currentTarget.blur())}
-              placeholder={t('floor.searchPlaceholder')}
-              className="h-10 w-full rounded-control border border-line bg-surface-1 pe-10 ps-9 text-base shadow-[var(--shadow-card)] placeholder:text-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25 sm:text-sm"
-            />
-            <span className="absolute end-3 top-1/2 hidden -translate-y-1/2 md:block">
-              <Kbd>/</Kbd>
-            </span>
-          </div>
           {filterOptions.length > 2 && (
             <div className="flex max-w-full items-center gap-1 self-start overflow-x-auto rounded-full border border-line bg-surface-1 p-1 shadow-[var(--shadow-card)] sm:self-auto">
               {filterOptions.map((o) => (
@@ -346,40 +276,6 @@ export function FloorPage() {
         </div>
         {/* Tools wrap onto a second line on a phone: none hides off the edge. */}
         <div className="flex flex-wrap items-center gap-2">
-          {/* View Mode Toggle: Google Sheet vs Cards */}
-          <div className="flex items-center rounded-full border border-line bg-surface-1 p-0.5 shadow-[var(--shadow-card)]">
-            <button
-              type="button"
-              onClick={() => {
-                setViewMode('sheet');
-                localStorage.setItem('goat_floor_view_mode', 'sheet');
-              }}
-              className={clsx(
-                'flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-bold transition-all',
-                viewMode === 'sheet' ? 'bg-emerald-600 text-white shadow-sm' : 'text-muted hover:text-fg',
-              )}
-              title="عرض جدول الإدارة السريع (نمط قوقل شيت)"
-            >
-              <FileSpreadsheet className="size-3.5" />
-              <span>جدول شيت</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setViewMode('cards');
-                localStorage.setItem('goat_floor_view_mode', 'cards');
-              }}
-              className={clsx(
-                'flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-bold transition-all',
-                viewMode === 'cards' ? 'bg-accent text-accent-fg shadow-sm' : 'text-muted hover:text-fg',
-              )}
-              title="عرض الكروت المربعات"
-            >
-              <LayoutGrid className="size-3.5" />
-              <span>كروت</span>
-            </button>
-          </div>
-
           {can.reservations(role) && (
             <button
               onClick={() => setBooking({})}
@@ -410,18 +306,20 @@ export function FloorPage() {
         </div>
       </div>
 
-      {/* Stations: Google Sheet View vs Cards by Zone */}
-      {viewMode === 'sheet' ? (
+      {views.length === 0 ? (
+        <EmptyState icon={<LayoutGrid />} title={t('floor.empty')} />
+      ) : (
         floor.data && (
           <FloorSheetView
             floor={floor.data}
             ctx={ctx}
             now={now}
             views={views}
+            shown={visible}
             rateLabels={rateLabels}
             onOpenStation={open}
-            onOpenSession={(sessionId) => setSelected({ sessionId })}
-            onCheckout={(sessionId) => setCheckoutId(sessionId)}
+            onOpenSession={openSession}
+            onCheckout={quickCheckout}
             onQuickStart={quickStart}
             onTogglePause={togglePause}
             onQuickCheckout={quickCheckout}
@@ -429,42 +327,6 @@ export function FloorPage() {
             onAdjustTime={adjustTime}
           />
         )
-      ) : views.length === 0 ? (
-        <EmptyState icon={<LayoutGrid />} title={t('floor.empty')} />
-      ) : visible.length === 0 ? (
-        <EmptyState icon={<Search />} title={t('floor.noMatch')} action={<Button onClick={() => (setQ(''), setFilter('all'), setStatusFilter('all'))}>{t('common.all')}</Button>} />
-      ) : (
-        zones.map(([zone, list]) => (
-          <section key={zone || '_'} aria-label={zone}>
-            {zone && (
-              <h2 className="sticky top-0 z-10 -mx-1 mb-2 flex items-center gap-3 bg-bg/85 px-1 py-1.5 backdrop-blur">
-                <span className="text-base font-bold">{zone}</span>
-                <span className="text-xs font-medium text-muted">
-                  {t('floor.zoneSummary', {
-                    busy: list.filter((v) => PLAYING.has(v.status)).length,
-                    free: list.filter((v) => v.status === 'free').length,
-                  })}
-                </span>
-              </h2>
-            )}
-            {/* Phones: two per row so the whole shop fits in a short scroll. */}
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-[repeat(auto-fill,minmax(210px,1fr))] sm:gap-3">
-              {list.map((v) => (
-                <StationCard
-                  key={v.station.id}
-                  view={v}
-                  rateLabel={rateLabels.get(v.station.id) ?? null}
-                  controllers={controllersByStation.get(v.station.id) ?? NONE}
-                  onOpen={open}
-                  onTogglePause={canPause ? togglePause : undefined}
-                  onQuickStart={canPause ? quickStart : undefined}
-                  onQuickExtend={canPause ? quickExtend : undefined}
-                  onQuickCheckout={canPause ? quickCheckout : undefined}
-                />
-              ))}
-            </div>
-          </section>
-        ))
       )}
 
       <StationSheet
@@ -484,12 +346,14 @@ export function FloorPage() {
         }}
       />
       <CheckoutDialog sessionId={checkoutId} onClose={() => setCheckoutId(null)} />
-      {floor.data && booking && (
-        <NewReservation open onOpenChange={(o) => !o && setBooking(null)} floor={floor.data} initialStationId={booking.stationId} />
-      )}
-      {floor.data && bookingId && floor.data.reservations.some((r) => r.id === bookingId) && (
-        <ReservationDetails r={floor.data.reservations.find((r) => r.id === bookingId)!} floor={floor.data} onClose={() => setBookingId(null)} />
-      )}
+      <Suspense fallback={null}>
+        {floor.data && booking && (
+          <NewReservation open onOpenChange={(o) => !o && setBooking(null)} floor={floor.data} initialStationId={booking.stationId} />
+        )}
+        {floor.data && bookingId && floor.data.reservations.some((r) => r.id === bookingId) && (
+          <ReservationDetails r={floor.data.reservations.find((r) => r.id === bookingId)!} floor={floor.data} onClose={() => setBookingId(null)} />
+        )}
+      </Suspense>
     </div>
   );
 }
@@ -569,8 +433,7 @@ function UnpaidChip({
   const f = useFmt();
   return (
     <div data-status="unpaid" className="tint flex shrink-0 items-center gap-3 rounded-card border py-2 pe-2 ps-3.5">
-      {/* The whole chip opens the device: continue playing, delete, or pay. */}
-      <button onClick={onOpen} className="flex items-center gap-3 text-start" aria-label={`${stationName} — ${t('session.reopen')} / ${t('session.void')}`}>
+      <button onClick={onOpen} className="flex items-center gap-3 text-start">
         <span className="flex flex-col items-start">
           <span className="flex items-center gap-1.5 text-sm font-semibold">
             <Hourglass className="st-fg size-3.5" />
@@ -584,6 +447,7 @@ function UnpaidChip({
       <Button size="sm" variant="primary" onClick={onPay}>
         {t('floor.pay')}
       </Button>
+      {session.paid === 0 && <ForgetButton size="sm" sessionId={session.id} stationName={stationName} onDone={() => undefined} />}
     </div>
   );
 }

@@ -28,8 +28,8 @@ import {
   type SessionRow,
 } from './common';
 import { handOverControllers, moveStationControllers, returnStationControllers } from './controllers';
-import { insertOrder } from './orders';
-import { assertFree, assertUsable, getStation, holdingReservation } from './stations';
+import { insertOrder, voidItems } from './orders';
+import { activePriceAs, assertFree, assertUsable, getStation, holdingReservation } from './stations';
 import { reverseCarries } from './carries';
 import { customerForPhone } from './rewards';
 
@@ -81,6 +81,8 @@ export const setPlanInput = z.object({
 export const voidSessionInput = z.object({
   reason: z.string().trim().min(3).max(200),
   approvalPin: z.string().nullish(),
+  /** "Forget it": cancel what was ordered on it too (tracked items go back to the stock). */
+  withItems: z.boolean().default(false),
 });
 
 export async function startSession(ctx: AppContext, actor: Actor, raw: unknown) {
@@ -154,6 +156,7 @@ export async function startSession(ctx: AppContext, actor: Actor, raw: unknown) 
       mode: input.mode,
       paused: false,
       startedAt: new Date(effectiveStart),
+      priceAs: activePriceAs(station, await currentDay(tx, branch, now)),
     });
 
     await handOverControllers(tx, record, branch.id, station.id, input.controllerIds, now, id);
@@ -212,11 +215,13 @@ export async function sessionAction(ctx: AppContext, actor: Actor, id: string, r
     if (!cur) throw new DomainError('session_not_running', 'Session is not running');
 
     const plan = planAction(toTimeline(s, segs).segments, action, now);
+    let priceAs = plan.open?.priceAs ?? null;
 
     if (action.type === 'transfer') {
       const target = await getStation(tx, actor.branchId, action.stationId);
       assertUsable(target, cur.mode);
       await assertFree(tx, target.id);
+      priceAs = activePriceAs(target, await currentDay(tx, await getBranch(tx, actor.branchId), now));
     }
     if (action.type === 'mode') {
       assertUsable(await getStation(tx, actor.branchId, cur.stationId), action.mode);
@@ -231,6 +236,7 @@ export async function sessionAction(ctx: AppContext, actor: Actor, id: string, r
         mode: plan.open.mode,
         paused: plan.open.paused,
         startedAt: new Date(now),
+        priceAs,
       });
     }
     await tx
@@ -297,6 +303,7 @@ export async function reopenSession(ctx: AppContext, actor: Actor, id: string) {
       mode: last?.mode ?? station.modes[0] ?? 'single',
       paused: false,
       startedAt: new Date(now),
+      priceAs: last?.priceAs ?? null,
     });
     await tx.update(sessions).set({ status: 'running', endedAt: null, updatedAt: new Date(now) }).where(eq(sessions.id, id));
     await record({ type: 'session.reopened', entity: 'session', entityId: id });
@@ -304,7 +311,7 @@ export async function reopenSession(ctx: AppContext, actor: Actor, id: string) {
   });
 }
 
-/** Cancel a session started by mistake. Only when nothing was paid or ordered on it. */
+/** Cancel a session: started by mistake, or its customer will not pay. Never when money was taken on it. */
 export async function voidSession(ctx: AppContext, actor: Actor, id: string, raw: unknown) {
   const input = voidSessionInput.parse(raw);
   return mutate(ctx, actor, async (tx, record) => {
@@ -312,8 +319,8 @@ export async function voidSession(ctx: AppContext, actor: Actor, id: string, raw
     const s = await getSession(tx, actor.branchId, id);
     if (s.status !== 'running' && s.status !== 'ended') throw new DomainError('session_closed', 'Session is already closed');
     const approvedBy = await resolveApproval(tx, actor, true, input.approvalPin, 'void session');
-    const items = await sessionItems(tx, id);
-    if (items.some((i) => !i.voided) || (await sessionPaid(tx, s)) !== 0) {
+    const items = (await sessionItems(tx, id)).filter((i) => !i.voided);
+    if ((items.length && !input.withItems) || (await sessionPaid(tx, s)) !== 0) {
       throw new DomainError('session_has_charges', 'Session has orders or payments; check it out instead');
     }
     if (s.status === 'running') {
@@ -324,6 +331,7 @@ export async function voidSession(ctx: AppContext, actor: Actor, id: string, raw
     }
     await tx.update(sessions).set({ status: 'void', endedAt: s.endedAt ?? new Date(now), updatedAt: new Date(now) }).where(eq(sessions.id, id));
     const branch = await getBranch(tx, actor.branchId);
+    if (items.length) await voidItems(tx, record, branch, actor, items, { reason: input.reason, approvedBy, now });
     // It ran past an earlier day's end and that day counted its share: today gives it back.
     await reverseCarries(tx, branch.id, id, await currentDay(tx, branch, now));
     if (s.status === 'running') await returnStationControllers(tx, record, branch, s.stationId, now, id);
@@ -376,12 +384,25 @@ export async function sessionItems(q: Q, sessionId: string) {
     .orderBy(orderItems.createdAt);
 }
 
-/** Current bill of a session: live for running sessions, final for ended ones. */
-export async function sessionBill(q: Q, branch: Branch, s: SessionRow, now: number) {
+/** How long the amount shown on an open "pay" window holds before it follows the clock again. */
+const PAY_WINDOW_MS = 10 * 60_000;
+
+/**
+ * The moment a running session is priced (and ended) at when the cashier opens "pay": the device
+ * keeps running until the money is confirmed, and what was shown is exactly what is charged.
+ */
+export function payMoment(segs: { startedAt: Date }[], now: number, at: number | null | undefined): number {
+  if (at == null || at > now || now - at > PAY_WINDOW_MS) return now;
+  const last = segs.at(-1)?.startedAt.getTime() ?? 0;
+  return at > last ? at : now;
+}
+
+/** Current bill of a session: live for running sessions (or as of `at`, see payMoment), final for ended ones. */
+export async function sessionBill(q: Q, branch: Branch, s: SessionRow, now: number, at?: number | null) {
   const bctx = await loadBillingContext(q, branch);
   const segs = (await loadSegments(q, [s.id])).get(s.id) ?? [];
   const timeline = toTimeline(s, segs);
-  const asOf = s.status === 'running' ? now : (s.endedAt?.getTime() ?? now);
+  const asOf = s.status === 'running' ? payMoment(segs, now, at) : (s.endedAt?.getTime() ?? now);
   const time = computeTimeBill(timeline, bctx, asOf);
   const items = await sessionItems(q, s.id);
   const { total: paid, byMethod: paidByMethod } = await sessionPaidByMethod(q, s);

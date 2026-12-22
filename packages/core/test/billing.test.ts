@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { isVipName, type PricingRule } from '../src/pricing';
 import { computeTimeBill } from '../src/billing';
-import type { PricingRule } from '../src/pricing';
+
 import { applyAction, type Segment, type SessionTimeline } from '../src/session';
 import { at, baseRules, ctx } from './helpers';
 
@@ -71,6 +72,47 @@ describe('open time', () => {
       );
       expect(b.billableMs).toBe(3_600_000);
     });
+  });
+
+  describe('hour billing: 40 minutes or more of an hour are a whole hour, less is exact', () => {
+    const shop = { graceMinutes: 1, roundingMinutes: 60, roundingMode: 'after' as const, roundingThresholdMinutes: 40 };
+    it.each([
+      ['2026-09-25T18:00:50', 0, 0],
+      ['2026-09-25T18:20', 20, 1000],
+      ['2026-09-25T18:39', 39, 1950],
+      ['2026-09-25T18:40', 60, 3000],
+      ['2026-09-25T18:55', 60, 3000],
+      ['2026-09-25T19:00', 60, 3000],
+      ['2026-09-25T19:20', 80, 4000],
+      ['2026-09-25T19:40', 120, 6000],
+      ['2026-09-25T20:10', 130, 6500],
+    ])('%s → %i min', (to, minutes, total) => {
+      const b = computeTimeBill(open(seg('ps-1', 'single', '2026-09-25T18:00', to)), ctx({ policy: shop }), at(to));
+      expect(b.billableMs).toBe(minutes * 60_000);
+      expect(b.total).toBe(total);
+      expect(sumLines(b)).toBe(b.subtotal);
+    });
+  });
+
+  it('3 Hands costs halfway between 2 and 4 Hands until it has its own price', () => {
+    const bill = (rules?: PricingRule[]) => computeTimeBill(open(seg('ps-1', 'triple', '2026-09-25T18:00', '2026-09-25T19:00')), ctx({ rules }), at('2026-09-25T19:00')).total;
+    expect(bill()).toBe(4000);
+    const own: PricingRule = { id: 'three', name: '3 Hands', priority: 0, active: true, match: { modes: ['triple'] }, effect: { kind: 'rate', perHour: 3500 } };
+    expect(bill([...baseRules, own])).toBe(3500);
+  });
+
+  it('a device priced as a VIP one pays the VIP price, whatever its own price is', () => {
+    const own: PricingRule = { id: 'own', name: 'PS-1', priority: 10, active: true, match: { stationIds: ['ps-1'] }, effect: { kind: 'rate', perHour: 1500 } };
+    const c = ctx({ rules: [...baseRules, own] });
+    const bill = (priceAs: string | null) =>
+      computeTimeBill(open({ ...seg('ps-1', 'single', '2026-09-25T18:00', '2026-09-25T19:00'), priceAs }), c, at('2026-09-25T19:00')).total;
+    expect(bill(null)).toBe(1500);
+    expect(bill('vip-1')).toBe(8000);
+    expect(bill('tier:vip')).toBe(8000);
+  });
+
+  it.each([['VIP', true], ['vip 2', true], ['V.I.P', true], ['في اي بي', true], ['ڤي آي بي 1', true], ['جهاز 3', false], ['', false]])('isVipName(%s)', (n, v) => {
+    expect(isVipName(n)).toBe(v);
   });
 
   it('keeps counting while running and reports the live rate', () => {

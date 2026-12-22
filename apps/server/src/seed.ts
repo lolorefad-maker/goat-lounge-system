@@ -39,13 +39,12 @@ export async function seedIfEmpty(db: DB, opts: { demo: boolean; owner?: { name:
     settings.billing.graceMinutes = 3;
     settings.billing.roundingMinutes = 5;
   } else {
-    // The shop's rule: first hour once a minute is played, each next hour after 20 minutes of it
-    // (existing shops get it from migration 0011_hour_billing).
+    // The shop's rule: 40 minutes or more of an hour is a whole hour, less is charged by the minute
+    // (existing shops get it from migration 0012).
     settings.billing.graceMinutes = 1;
-    settings.billing.minimumMinutes = 60;
     settings.billing.roundingMinutes = 60;
-    settings.billing.roundingMode = 'up';
-    settings.billing.roundingThresholdMinutes = 20;
+    settings.billing.roundingMode = 'after';
+    settings.billing.roundingThresholdMinutes = 40;
   }
   settings.checkout.cashRounding = 50; // round bills to 0.050
   settings.checkout.refundApprovalAbove = 2000;

@@ -1,24 +1,30 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Direction } from 'radix-ui';
-import { useEffect, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router';
 import { Toaster } from 'sonner';
 import { AppShell } from './components/shell/AppShell';
 import { ApprovalDialog } from './components/ui/feedback';
-import { CafePage } from './features/cafe/CafePage';
-import { ControllersPage } from './features/controllers/ControllersPage';
-import { DisplayPage } from './features/display/DisplayPage';
-import { FloorPage } from './features/floor/FloorPage';
 import { LoginPage } from './features/auth/LoginPage';
-import { ReportsPage } from './features/reports/ReportsPage';
-import { ReservationsPage } from './features/reservations/ReservationsPage';
-import { SettingsPage } from './features/settings/SettingsPage';
-import { RewardsPage } from './features/rewards/RewardsPage';
-import { CustomersPage } from './features/customers/CustomersPage';
-import { StockPage } from './features/stock/StockPage';
 import { applyDocumentPrefs, usePrefs } from './i18n';
 import { ApiError } from './lib/api';
 import { can, useAuth } from './lib/auth';
+
+// Each page is its own file, loaded when it is opened: an old device starts with the floor only.
+const loadFloor = () => import('./features/floor/FloorPage');
+const CafePage = lazy(() => import('./features/cafe/CafePage').then((m) => ({ default: m.CafePage })));
+const ControllersPage = lazy(() => import('./features/controllers/ControllersPage').then((m) => ({ default: m.ControllersPage })));
+const DisplayPage = lazy(() => import('./features/display/DisplayPage').then((m) => ({ default: m.DisplayPage })));
+const FloorPage = lazy(() => loadFloor().then((m) => ({ default: m.FloorPage })));
+const ReportsPage = lazy(() => import('./features/reports/ReportsPage').then((m) => ({ default: m.ReportsPage })));
+const ReservationsPage = lazy(() => import('./features/reservations/ReservationsPage').then((m) => ({ default: m.ReservationsPage })));
+const SettingsPage = lazy(() => import('./features/settings/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const RewardsPage = lazy(() => import('./features/rewards/RewardsPage').then((m) => ({ default: m.RewardsPage })));
+const CustomersPage = lazy(() => import('./features/customers/CustomersPage').then((m) => ({ default: m.CustomersPage })));
+const StockPage = lazy(() => import('./features/stock/StockPage').then((m) => ({ default: m.StockPage })));
+// Someone is signed in, or about to be: the floor comes next.
+if (useAuth.getState().user) void loadFloor().catch(() => undefined);
+else setTimeout(() => void loadFloor().catch(() => undefined), 1500);
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -54,7 +60,9 @@ export function App() {
               path="/display/:stationId"
               element={
                 <RequireAuth>
-                  <DisplayPage />
+                  <Suspense fallback={null}>
+                    <DisplayPage />
+                  </Suspense>
                 </RequireAuth>
               }
             />

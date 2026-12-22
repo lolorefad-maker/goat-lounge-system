@@ -1,8 +1,7 @@
-import { parseMoney, type BillingContext } from '@lounge/core';
+import { offersMode, parseMoney, playModes, type BillingContext } from '@lounge/core';
 import { clsx } from 'clsx';
 import {
   ArrowLeftRight,
-  Ban,
   Banknote,
   ChevronDown,
   Coffee,
@@ -13,13 +12,13 @@ import {
   Play,
   Plus,
   Repeat,
-  Square,
   Timer as TimerIcon,
   UserRound,
   Wallet,
   X,
 } from 'lucide-react';
 import { useState } from 'react';
+import { LiveTime } from '../../components/station/LiveTime';
 import { StatusBadge, TypeIcon, VipBadge } from '../../components/station/status';
 import { Button } from '../../components/ui/button';
 import { useAction } from '../../components/ui/feedback';
@@ -28,9 +27,9 @@ import { Field, Input, Money, Num, Row, Segmented } from '../../components/ui/pr
 import { useT } from '../../i18n';
 import { post } from '../../lib/api';
 import { can, useAuth } from '../../lib/auth';
-import { useNow } from '../../lib/clock';
+import { useSlowNow } from '../../lib/clock';
 import { useFmt } from '../../lib/format';
-import type { StationView } from '../../lib/live';
+import { isVip, sessionClock, type StationView } from '../../lib/live';
 import { useBranch, useProducts, useSessionBill } from '../../lib/queries';
 import type { Floor } from '../../lib/types';
 import { TimeLines } from '../checkout/BillBreakdown';
@@ -38,6 +37,7 @@ import { announceStock, CartLines, cartTotal, QuickProducts, useCart, type Stock
 import { ControllerActions, ControllerChip, stateOf } from '../controllers/parts';
 import { autoFocusField } from '../../lib/viewport';
 import { PhoneField } from '../rewards/PhoneField';
+import { ForgetButton } from './ForgetSession';
 
 export function SessionSheet({
   view,
@@ -61,12 +61,11 @@ export function SessionSheet({
   const { busy, run } = useAction();
   const [showLines, setShowLines] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
-  const [voidOpen, setVoidOpen] = useState(false);
   const [payOpen, setPayOpen] = useState(false);
   const [numberOpen, setNumberOpen] = useState(false);
   const [ctrlId, setCtrlId] = useState<string | null>(null);
   const [addCtrlOpen, setAddCtrlOpen] = useState(false);
-  const now = useNow();
+  const now = useSlowNow(floor);
   const atStation = floor.controllers.filter((c) => c.stationId === session.stationId);
   const ctrl = floor.controllers.find((c) => c.id === ctrlId) ?? null;
 
@@ -88,17 +87,10 @@ export function SessionSheet({
   const setPlan = (plannedMinutes: number | null) => run(() => post(`/api/sessions/${session.id}/plan`, { plannedMinutes }));
   const playedMin = Math.ceil((live?.playedMs ?? 0) / 60_000);
 
-  let hero = '';
-  let caption = '';
-  if (live) {
-    if (session.kind === 'fixed' && live.remainingMs != null) {
-      hero = live.remainingMs >= 0 ? f.duration(live.remainingMs) : `+${f.duration(-live.remainingMs)}`;
-      caption = live.remainingMs >= 0 ? t('floor.remaining') : t('floor.over');
-    } else {
-      hero = f.duration(live.playedMs);
-      caption = t('floor.elapsed');
-    }
-  }
+  const hero = (l: ReturnType<typeof sessionClock>) =>
+    session.kind === 'fixed' && l.remainingMs != null && !ended
+      ? { time: l.remainingMs >= 0 ? f.duration(l.remainingMs) : `+${f.duration(-l.remainingMs)}`, caption: l.remainingMs >= 0 ? t('floor.remaining') : t('floor.over') }
+      : { time: f.duration(l.playedMs), caption: t('floor.elapsed') };
   const status = ended ? 'unpaid' : view.status;
 
   return (
@@ -110,7 +102,7 @@ export function SessionSheet({
           <>
             <TypeIcon type={station.type} className="size-5 text-muted" />
             <span className="num">{station.name}</span>
-            {station.tier === 'vip' && <VipBadge />}
+            {isVip(station) && <VipBadge />}
           </>
         }
         description={[station.zone, tk('modes', mode)].filter(Boolean).join(' · ')}
@@ -118,46 +110,13 @@ export function SessionSheet({
         footer={
           manage && (
             <div className="flex flex-col gap-2">
-              {ended ? (
-                <>
-                  {/* Ended by mistake: carry on playing, or delete it if it should never have been opened. */}
-                  <div className="grid grid-cols-[auto_1fr] gap-2">
-                    <Button size="xl" loading={busy} onClick={() => run(() => post(`/api/sessions/${session.id}/reopen`))} icon={<Play className="size-5" />}>
-                      {t('session.reopen')}
-                    </Button>
-                    <Button variant="primary" size="xl" onClick={() => onCheckout(session.id)}>
-                      {t('floor.pay')} · <Money value={Math.abs(due)} />
-                    </Button>
-                  </div>
-                  <Button variant="ghost" className="text-danger" icon={<Ban className="size-4" />} onClick={() => setVoidOpen(true)}>
-                    {t('session.void')}
-                  </Button>
-                </>
-              ) : (
-                <div className="grid grid-cols-[auto_1fr] gap-2">
-                  <Button
-                    size="xl"
-                    loading={busy}
-                    onClick={async () => {
-                      if (await act({ type: 'end' })) onClose();
-                    }}
-                    title={t('session.endOnly')}
-                    icon={<Square className="size-4 fill-current" />}
-                  >
-                    {t('session.endShort')}
-                  </Button>
-                  <Button
-                    variant="primary"
-                    size="xl"
-                    loading={busy}
-                    onClick={async () => {
-                      if (await act({ type: 'end' })) onCheckout(session.id);
-                    }}
-                  >
-                    {t('session.endPay')}
-                  </Button>
-                </div>
-              )}
+              {/* Pay or forget: a device is never closed "to be paid later". */}
+              <div className={session.paid === 0 ? 'grid grid-cols-[auto_1fr] gap-2' : undefined}>
+                {session.paid === 0 && <ForgetButton size="xl" sessionId={session.id} stationName={station.name} onDone={onClose} />}
+                <Button variant="primary" size="xl" block onClick={() => onCheckout(session.id)}>
+                  {ended ? t('floor.pay') : t('session.endPay')} · <Money value={Math.abs(due)} />
+                </Button>
+              </div>
             </div>
           )
         }
@@ -167,10 +126,10 @@ export function SessionSheet({
           <div data-status={status} className="tint relative overflow-hidden rounded-sheet border p-5">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <div className={clsx('num text-5xl font-semibold leading-none tracking-tight', status === 'overtime' && 'st-fg')}>{ended ? f.duration(live?.playedMs ?? 0) : hero}</div>
+                <div className={clsx('num text-5xl font-semibold leading-none tracking-tight', status === 'overtime' && 'st-fg')}><LiveTime session={session}>{(l) => hero(l).time}</LiveTime></div>
                 <div className="mt-2 flex items-center gap-1.5 text-sm text-muted">
                   {paused && <Pause className="size-4" />}
-                  {ended ? t('session.ended', { time: f.time(session.endedAt!) }) : caption}
+                  {ended ? t('session.ended', { time: f.time(session.endedAt!) }) : <LiveTime session={session}>{(l) => hero(l).caption}</LiveTime>}
                 </div>
               </div>
               <div className="text-end">
@@ -237,7 +196,7 @@ export function SessionSheet({
                   <span>
                     {t('session.played')}{' '}
                     <Num className="text-faint">
-                      {f.duration(live?.playedMs ?? 0)}
+                      <LiveTime session={session}>{(l) => f.duration(l.playedMs)}</LiveTime>
                       {singleRate != null && ` × ${f.rate(singleRate)}`}
                     </Num>
                   </span>
@@ -301,7 +260,7 @@ export function SessionSheet({
                 onClick={() => act({ type: paused ? 'resume' : 'pause' })}
                 disabled={busy}
               />
-              {station.modes
+              {playModes(station.modes)
                 .filter((m) => m !== mode)
                 .map((m) => (
                   <ActionButton key={m} icon={<Repeat className="size-5" />} label={t('session.changeMode', { mode: tk('modes', m) })} onClick={() => act({ type: 'mode', mode: m })} disabled={busy} />
@@ -338,18 +297,11 @@ export function SessionSheet({
 
           {/* Drinks & food go straight on this device's account */}
           <DeviceDrinks sessionId={session.id} items={bill.data?.items ?? []} canAdd={!ended || can.checkout(role)} />
-
-          {manage && !ended && (
-            <Button variant="ghost" className="self-start text-danger" icon={<Ban className="size-4" />} onClick={() => setVoidOpen(true)}>
-              {t('session.void')}
-            </Button>
-          )}
         </div>
       </Sheet>
 
       <TransferModal open={transferOpen} onOpenChange={setTransferOpen} floor={floor} sessionId={session.id} mode={mode} currentStationId={station.id} />
       {numberOpen && <SessionNumberModal session={session} onClose={() => setNumberOpen(false)} />}
-      <VoidSessionModal open={voidOpen} onOpenChange={setVoidOpen} sessionId={session.id} onDone={onClose} />
       <PaymentModal open={payOpen} onOpenChange={setPayOpen} sessionId={session.id} suggested={Math.max(0, due)} />
       {ctrl && <ControllerActions c={ctrl} floor={floor} onClose={() => setCtrlId(null)} />}
       <HandControllerModal open={addCtrlOpen} onOpenChange={setAddCtrlOpen} floor={floor} stationId={session.stationId} />
@@ -415,7 +367,7 @@ function PaymentModal({ open, onOpenChange, sessionId, suggested }: { open: bool
 /** Hand one more controller from the shelf to this station. */
 function HandControllerModal({ open, onOpenChange, floor, stationId }: { open: boolean; onOpenChange: (o: boolean) => void; floor: Floor; stationId: string }) {
   const { t } = useT();
-  const now = useNow();
+  const now = useSlowNow(floor);
   const { busy, run } = useAction();
   const spares = floor.controllers.filter((c) => stateOf(c, now) === 'spare');
   return (
@@ -570,7 +522,7 @@ function TransferModal({
   const { t, tk } = useT();
   const { busy, run } = useAction();
   const busyStations = new Set(floor.sessions.filter((s) => s.status === 'running').map((s) => s.stationId));
-  const candidates = floor.stations.filter((s) => s.active && !s.maintenance && s.id !== currentStationId && !busyStations.has(s.id) && s.modes.includes(mode));
+  const candidates = floor.stations.filter((s) => s.active && !s.maintenance && s.id !== currentStationId && !busyStations.has(s.id) && offersMode(s.modes, mode));
 
   return (
     <Modal open={open} onOpenChange={onOpenChange} title={t('session.pickStation')} size="lg">
@@ -591,7 +543,7 @@ function TransferModal({
               <span className="flex items-center gap-2 font-semibold">
                 <TypeIcon type={s.type} className="size-4 text-muted" />
                 <span className="num">{s.name}</span>
-                {s.tier === 'vip' && <VipBadge />}
+                {isVip(s) && <VipBadge />}
               </span>
               <span className="text-xs text-muted">
                 {s.zone} · {tk('tiers', s.tier)}
@@ -600,40 +552,6 @@ function TransferModal({
           ))}
         </div>
       )}
-    </Modal>
-  );
-}
-
-function VoidSessionModal({ open, onOpenChange, sessionId, onDone }: { open: boolean; onOpenChange: (o: boolean) => void; sessionId: string; onDone: () => void }) {
-  const { t } = useT();
-  const [reason, setReason] = useState('');
-  const { busy, run } = useAction();
-  return (
-    <Modal
-      open={open}
-      onOpenChange={onOpenChange}
-      title={t('session.void')}
-      size="sm"
-      footer={
-        <Button
-          variant="danger"
-          loading={busy}
-          disabled={reason.trim().length < 3}
-          onClick={async () => {
-            const ok = await run((pin) => post(`/api/sessions/${sessionId}/void`, { reason, approvalPin: pin }));
-            if (ok) {
-              onOpenChange(false);
-              onDone();
-            }
-          }}
-        >
-          {t('session.void')}
-        </Button>
-      }
-    >
-      <Field label={t('session.voidReason')} htmlFor="void-session-reason">
-        <Input id="void-session-reason" autoFocus={autoFocusField()} value={reason} onChange={(e) => setReason(e.target.value)} />
-      </Field>
     </Modal>
   );
 }

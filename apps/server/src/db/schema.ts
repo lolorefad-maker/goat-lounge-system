@@ -82,6 +82,9 @@ export const stations = pgTable(
     /** Hardware control config (smart plug / TV) — Phase 3. */
     device: jsonb('device').$type<Record<string, unknown> | null>(),
     active: boolean('active').notNull().default(true),
+    /** Named "VIP" on the floor today: priced as this VIP station (or 'tier:vip') while `priceAsDay` is the open day. */
+    priceAs: text('price_as'),
+    priceAsDay: text('price_as_day'),
     /** "Deleted" by the owner: gone from every list, kept so past sessions and bills keep its name. */
     archivedAt: ts('archived_at'),
     createdAt: createdAt(),
@@ -183,6 +186,8 @@ export const segments = pgTable(
     paused: boolean('paused').notNull().default(false),
     startedAt: ts('started_at').notNull(),
     endedAt: ts('ended_at'),
+    /** Priced as another (VIP) station; null = the station's own prices. */
+    priceAs: text('price_as'),
   },
   (t) => [index('segments_session_idx').on(t.sessionId)],
 );

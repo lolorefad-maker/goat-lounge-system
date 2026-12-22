@@ -15,6 +15,8 @@ export interface Segment {
   paused: boolean;
   startedAt: number;
   endedAt: number | null;
+  /** Priced as another station (its id), or by the VIP prices (`PRICE_AS_VIP_TIER`). Empty = its own prices. */
+  priceAs?: string | null;
 }
 
 export interface SessionTimeline {
@@ -68,7 +70,7 @@ export function planAction(
       return { close, open: next({ mode: action.mode }) };
     case 'transfer':
       if (action.stationId === cur.stationId) throw new DomainError('same_station', 'Session is already on this station');
-      return { close, open: next({ stationId: action.stationId }) };
+      return { close, open: next({ stationId: action.stationId, priceAs: null }) };
     case 'end':
       return { close, open: null };
   }

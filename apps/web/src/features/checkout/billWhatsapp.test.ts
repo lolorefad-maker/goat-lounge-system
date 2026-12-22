@@ -43,8 +43,9 @@ describe('billWhatsappText', () => {
   it('lists the device, time, drinks, total and payment in Arabic', () => {
     expect(text).toContain('فاتورة GOAT Gaming Center رقم 42');
     expect(text).toContain('PS-01');
-    expect(text).toContain('من 18:00 لـ 19:05');
-    expect(text).toContain('وقت اللعب: ساعة و5 دقائق · المحسوب: ساعتين');
+    // Only how long: never from when to when.
+    expect(text).toContain('وقت اللعب: ساعتين\n');
+    expect(text).not.toMatch(/18:00|19:05|المحسوب/);
     expect(text).toContain('حساب اللعب: 4.000');
     expect(text).toContain('2× بيبسي: 1.500');
     expect(text).not.toContain('شيبس'); // voided

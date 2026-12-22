@@ -1,5 +1,7 @@
 import type { DayReport } from '@lounge/core';
 import { useQuery } from '@tanstack/react-query';
+import { useLayoutEffect } from 'react';
+import { create } from 'zustand';
 import { get } from './api';
 import { useAuth } from './auth';
 import type { Customer, Withdrawal, CustomerLookup, Floor, LedgerRow, MonthReport, RangeReport, Product, Reservation, Reward, SessionBill, Shift, Station, StockMovement } from './types';
@@ -7,24 +9,33 @@ import type { Customer, Withdrawal, CustomerLookup, Floor, LedgerRow, MonthRepor
 /** The floor snapshot is the heartbeat of the app: refetched on every live event. */
 export function useFloor() {
   const token = useAuth((s) => s.token);
-  return useQuery({
+  const floor = useQuery({
     queryKey: ['floor'],
     queryFn: () => get<Floor>('/api/floor'),
     enabled: !!token,
     refetchInterval: 60_000,
   });
+  const branch = floor.data?.branch;
+  useLayoutEffect(() => {
+    if (branch && useBranchStore.getState().branch !== branch) useBranchStore.setState({ branch });
+  }, [branch]);
+  return floor;
 }
 
-export const useBranch = () => useFloor().data?.branch;
+/** The shop's info, kept apart from the floor: every price on screen reads it, and must not redraw on every floor change. */
+const useBranchStore = create<{ branch: Floor['branch'] | undefined }>(() => ({ branch: undefined }));
+export const useBranch = () => useBranchStore((s) => s.branch);
 
 export function useProducts() {
   return useQuery({ queryKey: ['products'], queryFn: () => get<Product[]>('/api/products'), staleTime: 30_000 });
 }
 
-export function useSessionBill(id: string | null) {
+/** `at`: price a running session as of that moment (the "pay" window), so the amount stays put while the customer pays. */
+export function useSessionBill(id: string | null, at?: number) {
   return useQuery({
-    queryKey: ['session-bill', id],
-    queryFn: () => get<SessionBill>(`/api/sessions/${id}/bill`),
+    queryKey: ['session-bill', id, at ?? null],
+    queryFn: () => get<SessionBill>(`/api/sessions/${id}/bill${at ? `?at=${at}` : ''}`),
+    placeholderData: (prev, q) => (q?.queryKey[1] === id ? prev : undefined),
     enabled: !!id,
   });
 }

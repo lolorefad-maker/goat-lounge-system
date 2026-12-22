@@ -1,4 +1,4 @@
-import { computeTimeBill, packageMatches, parseMoney, type BillingContext } from '@lounge/core';
+import { computeTimeBill, offersMode, packageMatches, playModes, parseMoney, type BillingContext } from '@lounge/core';
 import { clsx } from 'clsx';
 import {
   Banknote,
@@ -26,9 +26,9 @@ import { Field, Input, Money, Num, Segmented } from '../../components/ui/primiti
 import { useT } from '../../i18n';
 import { post } from '../../lib/api';
 import { can, useAuth } from '../../lib/auth';
-import { useNow } from '../../lib/clock';
+import { useSlowNow } from '../../lib/clock';
 import { useFmt } from '../../lib/format';
-import { rateNow, type StationView } from '../../lib/live';
+import { isVip, pricingStation, rateNow, type StationView } from '../../lib/live';
 import { useProducts } from '../../lib/queries';
 import type { Floor, Reservation } from '../../lib/types';
 import { announceStock, CartLines, cartTotal, QuickProducts, useCart, type StockLeft } from '../cafe/products';
@@ -55,10 +55,10 @@ export function StartSheet({
 }) {
   const { t, tk } = useT();
   const f = useFmt();
-  const now = useNow();
+  const now = useSlowNow(floor);
   const role = useAuth((s) => s.user?.role);
   const { station, reservation, holding } = view;
-  const [mode, setMode] = useState(reservation && holding && station.modes.includes(reservation.mode) ? reservation.mode : (station.modes[0] ?? 'single'));
+  const [mode, setMode] = useState(reservation && holding && offersMode(station.modes, reservation.mode) ? reservation.mode : (station.modes[0] ?? 'single'));
   const [kind, setKind] = useState<Kind>('open');
   const [minutes, setMinutes] = useState(60);
   const [packageId, setPackageId] = useState<string | null>(null);
@@ -80,8 +80,8 @@ export function StartSheet({
   const { busy, run } = useAction();
 
   const matchingPackages = useMemo(
-    () => ctx.packages.filter((p) => p.active && packageMatches(p, { id: station.id, type: station.type, tier: station.tier }, mode)),
-    [ctx.packages, station, mode],
+    () => ctx.packages.filter((p) => p.active && packageMatches(p, pricingStation(ctx, station), mode)),
+    [ctx, station, mode],
   );
 
   const rewards = floor.branch.settings.rewards;
@@ -96,14 +96,14 @@ export function StartSheet({
     const start = now; // exact time, so a discount started a moment ago is already in the estimate
     try {
       return computeTimeBill(
-        { kind: 'fixed', plannedMinutes: minutes, segments: [{ stationId: station.id, mode, paused: false, startedAt: start, endedAt: start + minutes * 60_000 }] },
+        { kind: 'fixed', plannedMinutes: minutes, segments: [{ stationId: station.id, mode, paused: false, priceAs: station.priceAs, startedAt: start, endedAt: start + minutes * 60_000 }] },
         ctx,
         start + minutes * 60_000,
       ).total;
     } catch {
       return null;
     }
-  }, [kind, minutes, mode, selectedPkg, ctx, station.id, now]);
+  }, [kind, minutes, mode, selectedPkg, ctx, station, now]);
 
   const plannedMinutes = kind === 'fixed' ? minutes : kind === 'package' ? (selectedPkg?.minutes ?? null) : null;
   const endsAt = plannedMinutes ? now + plannedMinutes * 60_000 : null;
@@ -143,7 +143,7 @@ export function StartSheet({
         <>
           <TypeIcon type={station.type} className="size-5 text-muted" />
           <span className="num">{station.name}</span>
-          {station.tier === 'vip' && <VipBadge />}
+          {isVip(station) && <VipBadge />}
         </>
       }
       description={[station.zone, tk('types', station.type), tk('tiers', station.tier)].filter(Boolean).join(' · ')}
@@ -225,7 +225,7 @@ export function StartSheet({
               size="lg"
               value={mode}
               onChange={setMode}
-              options={station.modes.map((m) => {
+              options={playModes(station.modes).map((m) => {
                 const q = rateNow(ctx, station, m, now);
                 return { value: m, label: tk('modes', m), hint: q ? `${f.rate(q.perHour)} ${t('common.perHour')}` : '—' };
               })}

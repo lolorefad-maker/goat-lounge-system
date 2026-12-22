@@ -85,6 +85,13 @@
       "when": 1795303127102,
       "tag": "0011_hour_billing",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797964728939,
+      "tag": "0012_forty_minute_hour",
+      "breakpoints": true
     }
   ]
 }

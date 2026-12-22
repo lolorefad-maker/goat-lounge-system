@@ -1,4 +1,4 @@
-import { parseMoney } from '@lounge/core';
+import { isVipName, parseMoney } from '@lounge/core';
 import { clsx } from 'clsx';
 import { ArrowDown, ArrowUp, Pencil, Plus, UserRound } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -7,7 +7,7 @@ import { Button } from '../../components/ui/button';
 import { DeleteButton } from '../../components/ui/DeleteButton';
 import { useAction } from '../../components/ui/feedback';
 import { Modal } from '../../components/ui/overlays';
-import { Card, Field, Input, Money, Num, Select, Switch } from '../../components/ui/primitives';
+import { Card, Field, Input, Money, Select, Switch } from '../../components/ui/primitives';
 import { useT } from '../../i18n';
 import { api } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
@@ -15,6 +15,7 @@ import { useFmt } from '../../lib/format';
 import type { SettingsBundle } from '../../lib/queries';
 import type { Product, Station } from '../../lib/types';
 import { StockPill } from '../cafe/products';
+import { priceForm, PriceFields, RateChips, savePrices, stationRates, vipPrices, type PriceForm } from './stationRates';
 import { autoFocusField } from '../../lib/viewport';
 
 export function ChipGroup({ options, value, onChange }: { options: { value: string; label: string }[]; value: string[]; onChange: (v: string[]) => void }) {
@@ -63,64 +64,16 @@ export function StationsTab({ data }: { data: SettingsBundle }) {
   const [editing, setEditing] = useState<{
     id: string | null;
     form: StationForm;
-    singlePrice: string;
-    multiPrice: string;
-    singleRuleId: string | null;
-    multiRuleId: string | null;
+    price: PriceForm;
   } | null>(null);
   const { busy, run } = useAction();
   const zones = [...new Set(data.stations.map((s) => s.zone).filter(Boolean))];
 
-  const getStationRates = (station: Station) => {
-    let single: number | null = null;
-    let multi: number | null = null;
-    let singleRuleId: string | null = null;
-    let multiRuleId: string | null = null;
-
-    for (const r of data.rules) {
-      if (!r.active || (r.effect as { kind: string }).kind !== 'rate') continue;
-      const m = r.match as { stationIds?: string[]; modes?: string[] };
-      if (m.stationIds?.includes(station.id)) {
-        if (m.modes?.includes('single')) {
-          single = (r.effect as { perHour?: number }).perHour ?? null;
-          singleRuleId = r.id;
-        }
-        if (m.modes?.includes('multi')) {
-          multi = (r.effect as { perHour?: number }).perHour ?? null;
-          multiRuleId = r.id;
-        }
-      }
-    }
-    // Fallback to tier/type default
-    if (single == null) {
-      for (const r of data.rules) {
-        if (!r.active || (r.effect as { kind: string }).kind !== 'rate') continue;
-        const m = r.match as { stationIds?: string[]; modes?: string[]; tiers?: string[]; stationTypes?: string[] };
-        if (m.stationIds?.length) continue;
-        const tierMatch = !m.tiers?.length || m.tiers.includes(station.tier);
-        const typeMatch = !m.stationTypes?.length || m.stationTypes.includes(station.type);
-        const modeMatch = !m.modes?.length || m.modes.includes('single');
-        if (tierMatch && typeMatch && modeMatch && (r.effect as { perHour?: number }).perHour != null) {
-          single = (r.effect as { perHour?: number }).perHour!;
-          break;
-        }
-      }
-    }
-    if (multi == null) {
-      for (const r of data.rules) {
-        if (!r.active || (r.effect as { kind: string }).kind !== 'rate') continue;
-        const m = r.match as { stationIds?: string[]; modes?: string[]; tiers?: string[]; stationTypes?: string[] };
-        if (m.stationIds?.length) continue;
-        const tierMatch = !m.tiers?.length || m.tiers.includes(station.tier);
-        const typeMatch = !m.stationTypes?.length || m.stationTypes.includes(station.type);
-        const modeMatch = !m.modes?.length || m.modes.includes('multi');
-        if (tierMatch && typeMatch && modeMatch && (r.effect as { perHour?: number }).perHour != null) {
-          multi = (r.effect as { perHour?: number }).perHour!;
-          break;
-        }
-      }
-    }
-    return { single, multi, singleRuleId, multiRuleId };
+  const tz = data.branch.timezone;
+  /** Becoming VIP (by name or by class) brings the shop's VIP prices with it. */
+  const toVip = (e: NonNullable<typeof editing>, form: StationForm): typeof editing => {
+    const rates = vipPrices(data, { id: e.id ?? '', type: form.type, tier: 'vip' }, tz);
+    return { ...e, form: { ...form, tier: 'vip' }, price: rates ? { ...e.price, prices: priceForm(rates, f).prices } : e.price };
   };
 
   const save = async () => {
@@ -132,43 +85,7 @@ export function StationsTab({ data }: { data: SettingsBundle }) {
         : await api<{ id: string }>('POST', '/api/settings/stations', body);
       const stationId = editing.id || saved.id;
 
-      // Save single price rule if entered
-      if (editing.singlePrice.trim()) {
-        const perHour = parseMoney(editing.singlePrice, f.decimals);
-        if (perHour != null && perHour >= 0) {
-          const ruleBody = {
-            name: `${editing.form.name} - 2 Hands`,
-            priority: 10,
-            active: true,
-            match: { stationIds: [stationId], modes: ['single'] },
-            effect: { kind: 'rate', perHour },
-          };
-          if (editing.singleRuleId) {
-            await api('PUT', `/api/settings/rules/${editing.singleRuleId}`, ruleBody);
-          } else {
-            await api('POST', `/api/settings/rules`, ruleBody);
-          }
-        }
-      }
-
-      // Save multi price rule if entered
-      if (editing.multiPrice.trim()) {
-        const perHour = parseMoney(editing.multiPrice, f.decimals);
-        if (perHour != null && perHour >= 0) {
-          const ruleBody = {
-            name: `${editing.form.name} - 4 Hands`,
-            priority: 10,
-            active: true,
-            match: { stationIds: [stationId], modes: ['multi'] },
-            effect: { kind: 'rate', perHour },
-          };
-          if (editing.multiRuleId) {
-            await api('PUT', `/api/settings/rules/${editing.multiRuleId}`, ruleBody);
-          } else {
-            await api('POST', `/api/settings/rules`, ruleBody);
-          }
-        }
-      }
+      await savePrices({ id: stationId, name: editing.form.name }, editing.price, f);
     }, { success: t('common.saved') });
     if (ok) setEditing(null);
   };
@@ -208,10 +125,7 @@ export function StationsTab({ data }: { data: SettingsBundle }) {
           setEditing({
             id: null,
             form: { ...emptyStation, sort: data.stations.length },
-            singlePrice: '1.500',
-            multiPrice: '2.000',
-            singleRuleId: null,
-            multiRuleId: null,
+            price: { prices: { single: '1.500', triple: '', multi: '2.000' }, ruleIds: { single: null, triple: null, multi: null } },
           })
         }
       />
@@ -225,7 +139,7 @@ export function StationsTab({ data }: { data: SettingsBundle }) {
             </h3>
             <div className="grid gap-2 sm:grid-cols-2">
               {list.map((s, i) => {
-                const rates = getStationRates(s);
+                const rates = stationRates(data.rules, s, tz);
                 return (
                   <div key={s.id} className={clsx('flex items-stretch rounded-card border border-line bg-surface-2 hover:border-line-strong', !s.active && 'opacity-50')}>
                     <button
@@ -233,10 +147,7 @@ export function StationsTab({ data }: { data: SettingsBundle }) {
                         setEditing({
                           id: s.id,
                           form: { ...s, maintenanceNote: s.maintenanceNote ?? '' },
-                          singlePrice: rates.single != null ? String(f.toMajor(rates.single)) : '',
-                          multiPrice: rates.multi != null ? String(f.toMajor(rates.multi)) : '',
-                          singleRuleId: rates.singleRuleId,
-                          multiRuleId: rates.multiRuleId,
+                          price: priceForm(rates, f),
                         })
                       }
                       className="flex min-w-0 flex-1 items-center gap-3 rounded-card p-3 text-start"
@@ -248,14 +159,7 @@ export function StationsTab({ data }: { data: SettingsBundle }) {
                           {s.tier === 'vip' && <VipBadge />}
                           {s.maintenance && <span className="rounded-full bg-st-off/20 px-2 text-[11px] text-muted">{t('status.off')}</span>}
                         </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
-                          <span className="rounded bg-accent/10 px-1.5 py-0.5 font-bold text-accent">
-                            2 Hands: {rates.single != null ? f.moneyC(rates.single) : '—'}
-                          </span>
-                          <span className="rounded bg-st-active/10 px-1.5 py-0.5 font-bold text-st-active">
-                            4 Hands: {rates.multi != null ? f.moneyC(rates.multi) : '—'}
-                          </span>
-                        </div>
+                        <RateChips rates={rates} />
                       </div>
                       <Pencil className="size-4 text-faint" />
                     </button>
@@ -314,7 +218,11 @@ export function StationsTab({ data }: { data: SettingsBundle }) {
         >
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label={t('settings.station.name')} htmlFor="s-name">
-              <Input id="s-name" dir="ltr" className="num" value={editing.form.name} onChange={(e) => setEditing({ ...editing, form: { ...editing.form, name: e.target.value } })} />
+              <Input id="s-name" dir="ltr" className="num" value={editing.form.name} onChange={(e) => {
+                const form = { ...editing.form, name: e.target.value };
+                // Typed "VIP": the class and the prices follow.
+                setEditing(isVipName(form.name) && !isVipName(editing.form.name) && form.tier !== 'vip' ? toVip(editing, form) : { ...editing, form });
+              }} />
             </Field>
             <Field label={t('settings.station.zone')} htmlFor="s-zone">
               <Input id="s-zone" list="zones" value={editing.form.zone} onChange={(e) => setEditing({ ...editing, form: { ...editing.form, zone: e.target.value } })} />
@@ -339,7 +247,7 @@ export function StationsTab({ data }: { data: SettingsBundle }) {
               </Select>
             </Field>
             <Field label={t('settings.station.tier')} htmlFor="s-tier">
-              <Select id="s-tier" value={editing.form.tier} onChange={(e) => setEditing({ ...editing, form: { ...editing.form, tier: e.target.value } })}>
+              <Select id="s-tier" value={editing.form.tier} onChange={(e) => setEditing(e.target.value === 'vip' ? toVip(editing, editing.form) : { ...editing, form: { ...editing.form, tier: e.target.value } })}>
                 <option value="regular">{tk('tiers', 'regular')}</option>
                 <option value="vip">VIP</option>
                 <option value="big">{tk('tiers', 'big')}</option>
@@ -355,34 +263,7 @@ export function StationsTab({ data }: { data: SettingsBundle }) {
 
             <div className="rounded-lg border border-line bg-surface-2 p-3 sm:col-span-2">
               <div className="mb-2 text-xs font-bold text-accent">💰 تحديد سعر الساعة لهذا الجهاز مباشرة</div>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="سعر الساعة - 2 Hands" htmlFor="s-single">
-                  <div className="relative flex items-center">
-                    <Input
-                      id="s-single"
-                      dir="ltr"
-                      className="num pe-12 font-bold"
-                      placeholder="مثلاً 1.500"
-                      value={editing.singlePrice}
-                      onChange={(e) => setEditing({ ...editing, singlePrice: e.target.value })}
-                    />
-                    <span className="pointer-events-none absolute end-3 text-xs text-muted">{f.currencyLabel}</span>
-                  </div>
-                </Field>
-                <Field label="سعر الساعة - 4 Hands" htmlFor="s-multi">
-                  <div className="relative flex items-center">
-                    <Input
-                      id="s-multi"
-                      dir="ltr"
-                      className="num pe-12 font-bold"
-                      placeholder="مثلاً 2.000"
-                      value={editing.multiPrice}
-                      onChange={(e) => setEditing({ ...editing, multiPrice: e.target.value })}
-                    />
-                    <span className="pointer-events-none absolute end-3 text-xs text-muted">{f.currencyLabel}</span>
-                  </div>
-                </Field>
-              </div>
+              <PriceFields idPrefix="s" form={editing.price} onChange={(prices) => setEditing({ ...editing, price: { ...editing.price, prices } })} />
             </div>
 
             <div className="flex flex-col gap-2 sm:col-span-2">

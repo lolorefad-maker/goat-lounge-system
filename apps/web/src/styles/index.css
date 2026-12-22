@@ -84,6 +84,8 @@
 
 @theme inline {
   --font-sans: 'IBM Plex Sans Arabic', ui-sans-serif, system-ui, sans-serif;
+  /* One font family everywhere: a second one for figures had no Arabic letters and cost old devices a slow lookup. */
+  --font-mono: var(--font-sans);
 
   --color-bg: var(--bg);
   --color-surface-1: var(--surface-1);
@@ -255,61 +257,6 @@ input[type='time']::-webkit-date-and-time-value {
   box-shadow: inset 2px 0 0 var(--accent), inset -2px 0 0 var(--accent);
 }
 
-/* ------------------------------------------------------------------ backdrop
- * Behind the app: the GOAT logo as a faint watermark and the controller shapes (✕ △ ○ □) in the
- * logo's red and blue, drifting slowly. Kept faint so the floor stays calm and readable.
- */
-:root {
-  --goat-blue: #1d72cf;
-  --goat-shape-opacity: 0.2;
-  --goat-watermark-opacity: 0.09;
-}
-[data-theme='dark'] {
-  --goat-shape-opacity: 0.24;
-  --goat-watermark-opacity: 0.07;
-}
-.goat-backdrop {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  overflow: hidden;
-  pointer-events: none;
-}
-.goat-shape {
-  position: absolute;
-  color: var(--accent);
-  opacity: var(--goat-shape-opacity);
-  animation: goat-float var(--dur, 26s) ease-in-out var(--delay, 0s) infinite alternate;
-  will-change: transform;
-}
-.goat-shape-alt {
-  color: var(--goat-blue);
-}
-.goat-watermark {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: min(46vw, 460px);
-  max-width: none;
-  translate: -50% -50%;
-  opacity: var(--goat-watermark-opacity);
-  mix-blend-mode: multiply;
-  user-select: none;
-  animation: goat-breathe 14s ease-in-out infinite alternate;
-}
-[data-theme='dark'] .goat-watermark {
-  mix-blend-mode: screen;
-  filter: grayscale(0.2);
-}
-@keyframes goat-float {
-  from { transform: translate3d(0, 0, 0) rotate(0deg); }
-  to { transform: translate3d(var(--dx, 30px), var(--dy, -60px), 0) rotate(var(--rot, 120deg)); }
-}
-@keyframes goat-breathe {
-  from { transform: scale(0.96) rotate(-2deg); }
-  to { transform: scale(1.04) rotate(2deg); }
-}
-
 /* ------------------------------------------------------------------ motion */
 @keyframes fade-in { from { opacity: 0 } to { opacity: 1 } }
 @keyframes fade-out { from { opacity: 1 } to { opacity: 0 } }
@@ -336,6 +283,22 @@ input[type='time']::-webkit-date-and-time-value {
   background: linear-gradient(90deg, var(--surface-2) 0%, var(--surface-3) 50%, var(--surface-2) 100%);
   background-size: 200% 100%;
   animation: shimmer 1.4s linear infinite;
+}
+
+/* An open window sets pointer-events on <body>; without this every element of the page behind it is
+   restyled (most of a second on an old device). The window's overlay already takes the clicks. */
+#root { pointer-events: auto; }
+/* The page scrolls inside <main>: what happens in it never re-lays out the rest, and the other way round. */
+main { contain: strict; }
+
+.font-mono { font-variant-numeric: tabular-nums; }
+
+/* Fast mode (lib/lite.ts): nothing moves, so an old device only draws what changed. */
+[data-lite] *, [data-lite] *::before, [data-lite] *::after {
+  animation-duration: 1ms !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 1ms !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

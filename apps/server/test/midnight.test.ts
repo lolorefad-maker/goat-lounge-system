@@ -244,7 +244,7 @@ describe('a station stopped before midnight, paid after', () => {
     at('2026-10-08T22:00:00');
     const s = (await h.api('POST', '/api/sessions', { stationId: (await station('PS-05')).id, mode: 'single', kind: 'open' }, h.tokens.cashier)).json.id;
     at('2026-10-08T23:30:00');
-    expect((await h.api('POST', `/api/sessions/${s}/action`, { type: 'end' }, h.tokens.cashier)).status).toBe(200);
+    expect((await h.endUnpaid(s)).status).toBe(200);
     at('2026-10-09T00:05:00');
     expect(await autoRollover(h.ctx, h.branchId)).toBe(true);
     at('2026-10-09T01:00:00');
