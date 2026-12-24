@@ -90,7 +90,7 @@ export const PRICE_AS_VIP_TIER = 'tier:vip';
 export const PRICE_AS_REGULAR_TIER = 'tier:regular';
 
 /** "VIP", "vip 2", "في اي بي", "ڤي آي بي"… */
-export const isVipName = (name: string) => /v\s*\.?\s*i\s*\.?\s*p/i.test(name) || /[فڤ]ي\s*[اآأإ]ي\s*[بپ]ي/.test(name);
+export const isVipName = (name: string) => /v[\s._-]*i[\s._-]*p/i.test(name) || /[فڤ][يىی][\s._-]*[اآأإ][يىی][\s._-]*[بپ][يىی]/.test(name);
 
 /** VIP by its own class or its own name. */
 export const isOwnVip = (s: { tier: string; name: string }) => s.tier === 'vip' || isVipName(s.name);

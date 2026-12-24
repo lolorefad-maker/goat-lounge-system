@@ -138,7 +138,7 @@ var pricePackageSchema = z.object({
 var THREE_HANDS = "triple";
 var PRICE_AS_VIP_TIER = "tier:vip";
 var PRICE_AS_REGULAR_TIER = "tier:regular";
-var isVipName = (name) => /v\s*\.?\s*i\s*\.?\s*p/i.test(name) || /[فڤ]ي\s*[اآأإ]ي\s*[بپ]ي/.test(name);
+var isVipName = (name) => /v[\s._-]*i[\s._-]*p/i.test(name) || /[فڤ][يىی][\s._-]*[اآأإ][يىی][\s._-]*[بپ][يىی]/.test(name);
 var isOwnVip = (s) => s.tier === "vip" || isVipName(s.name);
 var typedVip = (s, typed) => typed.trim() ? isVipName(typed) : isOwnVip(s);
 function pricedAs(stations2, s, priceAs) {

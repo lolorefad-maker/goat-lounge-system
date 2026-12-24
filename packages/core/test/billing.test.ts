@@ -111,7 +111,7 @@ describe('open time', () => {
     expect(bill('tier:vip')).toBe(8000);
   });
 
-  it.each([['VIP', true], ['vip 2', true], ['V.I.P', true], ['في اي بي', true], ['ڤي آي بي 1', true], ['جهاز 3', false], ['', false]])('isVipName(%s)', (n, v) => {
+  it.each([['VIP', true], ['vip 2', true], ['V.I.P', true], ['V-I-P', true], ['فى اى بى', true], ['في.اي.بي', true], ['في أي بي ٢', true], ['في اي', false], ['جهاز 11', false], ['في اي بي', true], ['ڤي آي بي 1', true], ['جهاز 3', false], ['', false]])('isVipName(%s)', (n, v) => {
     expect(isVipName(n)).toBe(v);
   });
 
