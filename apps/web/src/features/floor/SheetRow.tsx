@@ -52,6 +52,7 @@ function NameInput({ station, day, canManage }: { station: Station; day: string;
 
   const send = async () => {
     if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
     const name = pending.current;
     pending.current = null;
     if (name === null || !canManage) return;
@@ -64,6 +65,13 @@ function NameInput({ station, day, canManage }: { station: Station; day: string;
   };
   const latest = useRef(send);
   latest.current = send;
+  // A name typed here that the server never got (typed offline, or before it kept names) is sent once.
+  const unsent = canManage && !!value.trim() && station.typedName === null;
+  useEffect(() => {
+    if (!unsent) return;
+    pending.current ??= useSheetNames.getState().names[station.id] ?? null;
+    timer.current ??= setTimeout(() => void latest.current(), 700);
+  }, [unsent, station.id]);
   // Leaving the page right after typing still sends it.
   useEffect(() => () => void latest.current(), []);
 
@@ -117,7 +125,7 @@ export const SheetRow = memo(function SheetRow({
   const fx = (col: SheetCol) => cellFx(colFormats[col], selCol === col);
   const nameOf = () => {
     const names = useSheetNames.getState();
-    return (names.day === day && names.names[s.id]?.trim()) || (isSlot(s) ? t('sheetNames.slot', { n: index }) : s.name);
+    return (names.day === day && names.names[s.id]?.trim()) || s.called || s.name;
   };
 
   const playCost = v.bill?.total ?? 0;

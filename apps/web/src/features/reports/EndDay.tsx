@@ -1,3 +1,4 @@
+import type { FloorSession } from '../../lib/types';
 import type { DayReport } from '@lounge/core';
 import { clsx } from 'clsx';
 import { Banknote, Boxes, ChevronDown, CircleCheck, CreditCard, Gamepad2, Hourglass, Lock, Printer, TriangleAlert } from 'lucide-react';
@@ -36,7 +37,7 @@ export function EndDayDialog({ report, onClose, onPrintDay }: { report: DayRepor
 
   const running = floor.data?.sessions.filter((s) => s.status === 'running') ?? [];
   const unpaid = floor.data?.sessions.filter((s) => s.status === 'ended') ?? [];
-  const stationName = (id: string) => floor.data?.stations.find((s) => s.id === id)?.name ?? '';
+  const stationName = (s: FloorSession) => s.deviceName ?? floor.data?.stations.find((x) => x.id === s.stationId)?.called ?? '';
   const tracked = (stock.data ?? []).filter((p) => p.trackStock);
   const dayLabel = (day: string) => f.date(new Date(`${day}T12:00:00Z`).getTime());
 
@@ -127,7 +128,7 @@ export function EndDayDialog({ report, onClose, onPrintDay }: { report: DayRepor
                   {t('endDay.unpaid', { n: unpaid.length })}
                 </div>
                 <div className="mt-1 text-xs text-muted">
-                  {unpaid.map((s) => stationName(s.stationId)).join('، ')} — {t('endDay.unpaidHint')}
+                  {unpaid.map(stationName).join('، ')} — {t('endDay.unpaidHint')}
                 </div>
               </div>
             )}
@@ -138,7 +139,7 @@ export function EndDayDialog({ report, onClose, onPrintDay }: { report: DayRepor
                   {t('endDay.running', { n: running.length })}
                 </div>
                 <div className="mt-1 text-xs text-muted">
-                  {running.map((s) => stationName(s.stationId)).join('، ')} — {t('endDay.runningHint')}
+                  {running.map(stationName).join('، ')} — {t('endDay.runningHint')}
                 </div>
               </div>
             )}

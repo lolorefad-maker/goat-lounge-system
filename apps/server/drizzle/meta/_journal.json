@@ -92,6 +92,13 @@
       "when": 1797964728939,
       "tag": "0012_forty_minute_hour",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798136864896,
+      "tag": "0013_stale_living_lightning",
+      "breakpoints": true
     }
   ]
 }

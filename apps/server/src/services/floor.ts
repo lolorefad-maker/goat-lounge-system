@@ -5,7 +5,7 @@ import { customers, orderItems, orders, payments, reservations, sessions, users 
 import { carriedSoFar } from './carries';
 import { currentDay, getBranch, loadSegments } from './common';
 import { listControllers } from './controllers';
-import { currentPriceAs } from './stations';
+import { calledName, currentPriceAs } from './stations';
 import { currentShift, uncountedShifts } from './shifts';
 import { listArchivedStations, listPackages, listRules, listStations } from './settings';
 
@@ -80,13 +80,14 @@ export async function floorSnapshot(q: Q, branchId: string, now: number) {
 
   // What each device is right now: what whoever is on it pays, else the name typed today (none = regular).
   const stationsNow = [];
-  for (const { priceAsDay, ...s } of stationRows) {
+  for (const st of stationRows) {
+    const { priceAsDay, typedName, ...s } = st;
     const on = live.find((x) => x.stationId === s.id && x.status === 'running');
     const seg = on && (segs.get(on.id) ?? []).filter((g) => g.stationId === s.id).at(-1);
-    const priceAs = seg ? seg.priceAs : await currentPriceAs(q, { ...s, priceAsDay }, day, now);
-    const as = playsAs(s, priceAs, stationRows);
+    const priceAs = seg ? seg.priceAs : await currentPriceAs(q, st, day, now);
+    const as = playsAs(st, priceAs, stationRows);
     const tier = as.kind === 'vip' ? 'vip' : s.tier === 'vip' ? 'regular' : s.tier;
-    stationsNow.push({ ...s, priceAs, kind: as.kind, type: as.type, modes: as.modes, tier, own: { type: s.type, tier: s.tier, kind: ownKind(s) } });
+    stationsNow.push({ ...s, typedName: priceAsDay === day ? typedName : null, called: calledName(st, day, stationRows), priceAs, kind: as.kind, type: as.type, modes: as.modes, tier, own: { type: s.type, tier: s.tier, kind: ownKind(s) } });
   }
 
   return {
@@ -135,6 +136,8 @@ export async function floorSnapshot(q: Q, branchId: string, now: number) {
         kind: s.kind,
         status: s.status,
         stationId: s.stationId,
+        /** What the device is called in the ledger and on the bill. */
+        deviceName: s.deviceName ?? null,
         plannedMinutes: s.plannedMinutes,
         packageId: s.packageId,
         label: s.label,

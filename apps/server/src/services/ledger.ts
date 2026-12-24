@@ -90,7 +90,7 @@ export async function sessionsLog(q: Q, branchId: string, day: string) {
   const carriedRows = [];
   if (carries.length) {
     const sess = await q
-      .select({ id: sessions.id, label: sessions.label, startedAt: sessions.startedAt, status: sessions.status, billId: sessions.billId, closedAt: sessions.closedAt, sessionEnd: sessions.endedAt, stationName: stations.name })
+      .select({ id: sessions.id, label: sessions.label, startedAt: sessions.startedAt, status: sessions.status, billId: sessions.billId, closedAt: sessions.closedAt, sessionEnd: sessions.endedAt, deviceName: sessions.deviceName, stationName: stations.name })
       .from(sessions)
       .leftJoin(stations, eq(stations.id, sessions.stationId))
       .where(inArray(sessions.id, carries.map((c) => c.sessionId)));
@@ -110,7 +110,7 @@ export async function sessionsLog(q: Q, branchId: string, day: string) {
       carriedRows.push({
         billId: c.id,
         number: 0,
-        stationName: x?.stationName ?? null,
+        stationName: x?.deviceName ?? x?.stationName ?? null,
         label: x?.label ?? null,
         startedAt: x?.startedAt.getTime() ?? null,
         // Until the day's end — or until it stopped, if it stopped before (and was paid after).

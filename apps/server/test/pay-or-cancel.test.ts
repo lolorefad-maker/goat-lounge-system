@@ -138,6 +138,35 @@ describe('VIP typed on the floor', () => {
     await h.api('DELETE', `/api/settings/stations/${id}`, undefined, h.tokens.owner);
   });
 
+  it('the bill, the ledger and the day report call the device by the name typed on it', async () => {
+    const pay = async (id: string) => {
+      const b = await bill(id);
+      expect(b).toHaveProperty('totals');
+      const { due } = b.totals;
+      expect((await h.api('POST', `/api/sessions/${id}/checkout`, { payments: [{ method: 'cash', amount: due }] }, h.tokens.cashier)).status).toBe(200);
+    };
+    await name('VIP-2', 'جهاز 12 أحمد');
+    const typed = (await start('VIP-2')).json.id;
+    await name('VIP-4', '');
+    const blank = (await start('VIP-4')).json.id;
+    const moved = (await start('PS-04')).json.id;
+    const late = (await start('PS-10')).json.id;
+    h.advance(60);
+    await name('PS-10', 'في اي بي سامي'); // typed while playing
+    await name('VR-2', 'الكبير');
+    await h.api('POST', `/api/sessions/${moved}/action`, { type: 'transfer', stationId: station('VR-2').id }, h.tokens.cashier);
+    const live = (await h.floor()).sessions;
+    expect(live.find((x: Json) => x.id === late).deviceName).toBe('في اي بي سامي');
+    for (const s of [typed, blank, moved, late]) await pay(s);
+
+    const { day } = await h.floor();
+    const log = (await h.api('GET', `/api/reports/sessions?day=${day}`, undefined, h.tokens.manager)).json;
+    const names = (log.rows ?? log).map((x: Json) => x.stationName);
+    expect(names).toEqual(expect.arrayContaining(['جهاز 12 أحمد', 'جهاز 14', 'الكبير', 'في اي بي سامي']));
+    expect(names.some((n: string) => /^(VIP|VR)-/.test(n))).toBe(false);
+    for (const n of ['VIP-2', 'PS-10', 'VR-2']) await name(n, '');
+  });
+
   it('ends with the day, but not for whoever is still playing', async () => {
     const s = (await start('PS-06')).json.id;
     h.advance(60);

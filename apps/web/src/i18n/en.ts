@@ -65,7 +65,7 @@ export const en: Dict = {
     colors: { ink: 'Main text color', red: 'Red', orange: 'Orange', yellow: 'Yellow', green: 'Green', teal: 'Teal', blue: 'Blue', violet: 'Violet', pink: 'Pink', brown: 'Brown', gray: 'Gray' },
   },
   sheetNames: {
-    placeholder: 'Type the device name…', slot: 'Row {n}', label: 'Sheet name of the device ({name})',
+    placeholder: 'Type the device name…', slot: 'Device {n}', label: 'Sheet name of the device ({name})',
     hint: 'The cashier types the device name here and can change it. Type VIP to make it a VIP device, VR to make it a VR one; anything else is a regular device. The column starts empty each new day (shift).',
   },
   sheetPay: {
@@ -310,7 +310,7 @@ export const en: Dict = {
     'reservation.created': 'Reservation created', 'reservation.cancelled': 'Reservation cancelled', 'reservation.no_show': 'No-show',
     'reservation.checked_in': 'Checked in', 'reservation.refunded': 'Deposit refunded', 'shift.opened': 'Shift opened',
     'shift.closed': 'Shift closed', 'day.closed': 'Day ended', 'setup.imported': 'Setup imported', 'station.deleted': 'Station deleted', 'product.deleted': 'Product deleted', 'controller.deleted': 'Controller deleted', 'reservation.deleted': 'Booking deleted', 'settings.updated': 'Settings changed', 'station.created': 'Station added',
-    'station.updated': 'Station changed', 'pricing_rule.created': 'Price rule added', 'pricing_rule.updated': 'Price rule changed',
+    'station.updated': 'Station changed', 'station.price_as': 'Device named on the floor', 'pricing_rule.created': 'Price rule added', 'pricing_rule.updated': 'Price rule changed',
     'package.created': 'Package added', 'package.updated': 'Package changed', 'product.created': 'Product added',
     'customer.saved': 'Customer number saved', 'customer.updated': 'Customer edited', 'reward.earned': 'Customer reward earned', 'reward.used': 'Reward used', 'reward.notified': 'Reward WhatsApp opened', 'reward.voided': 'Reward voided', 'session.customer_set': 'Customer number registered',
     'product.updated': 'Product changed', 'staff.created': 'Staff added', 'staff.updated': 'Staff changed',

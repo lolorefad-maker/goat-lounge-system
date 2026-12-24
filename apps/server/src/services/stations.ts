@@ -102,6 +102,18 @@ export async function usableAs(q: Q, st: StationRow, mode: string, day: string, 
   return own ? null : priceAs;
 }
 
+/**
+ * What a device is called: the name typed on the floor today; without one its own name — or, where
+ * the settings call it a VIP or VR device, just its row number, as no row is reserved for those.
+ */
+export function calledName(st: StationRow, day: string, all: StationRow[]): string {
+  const typed = st.priceAsDay === day ? st.typedName?.trim() : '';
+  if (typed) return typed;
+  const row = all.filter((s) => s.active).findIndex((s) => s.id === st.id);
+  return ownKind(st) === 'regular' || row < 0 ? st.name : `جهاز ${row + 1}`;
+}
+export const deviceName = async (q: Q, st: StationRow, day: string) => calledName(st, day, await branchStations(q, st.branchId));
+
 export const stationNameInput = z.object({ name: z.string().trim().max(80) });
 
 /**
@@ -121,11 +133,14 @@ export async function nameStation(ctx: AppContext, actor: Actor, id: string, raw
     const kind = typedKind(name);
     const priceAs = kind === ownKind(st) ? null : await pricingLike(tx, st, kind, name, now);
     if (!priceAs && kind !== ownKind(st) && kind !== 'regular') throw new DomainError(kind === 'vr' ? 'no_vr_price' : 'no_vip_price', `No ${kind} price is set`);
-    await tx.update(stations).set({ priceAs, priceAsDay: day, updatedAt: new Date(now) }).where(eq(stations.id, id));
+    await tx.update(stations).set({ typedName: name || null, priceAs, priceAsDay: day, updatedAt: new Date(now) }).where(eq(stations.id, id));
 
-    const [running] = await tx.select({ id: sessions.id }).from(sessions).where(and(eq(sessions.stationId, id), eq(sessions.status, 'running')));
+    const [running] = await tx.select({ id: sessions.id, deviceName: sessions.deviceName }).from(sessions).where(and(eq(sessions.stationId, id), eq(sessions.status, 'running')));
+    const called = await deviceName(tx, { ...st, typedName: name, priceAsDay: day }, day);
+    const renamed = called !== (await deviceName(tx, st, day)) || (!!running && running.deviceName !== called);
     let repriced = false;
     if (running) {
+      await tx.update(sessions).set({ deviceName: called }).where(eq(sessions.id, running.id));
       const { modes } = await modesAs(tx, st, priceAs);
       const segs = await tx.select().from(segments).where(and(eq(segments.sessionId, running.id), eq(segments.stationId, id)));
       for (const g of segs) {
@@ -136,7 +151,7 @@ export async function nameStation(ctx: AppContext, actor: Actor, id: string, raw
         await tx.update(segments).set({ priceAs, mode }).where(eq(segments.id, g.id));
       }
     }
-    if (repriced || before !== priceAs) await record({ type: 'station.price_as', entity: 'station', entityId: id, payload: { name, kind, priceAs, sessionId: running?.id ?? null } });
+    if (renamed || repriced || before !== priceAs) await record({ type: 'station.price_as', entity: 'station', entityId: id, payload: { name: called, kind, priceAs, sessionId: running?.id ?? null } });
     return { id, priceAs, kind: priceAs || kind === ownKind(st) ? kind : ownKind(st) };
   });
 }

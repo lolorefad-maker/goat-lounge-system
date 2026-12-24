@@ -121,11 +121,18 @@ export async function buildDayReport(q: Q, branch: Branch, day: string, now: num
   };
   for (const [sessionId, c] of earlier) shiftStation(sessionId, -c.ms / 60_000, -c.time);
   for (const c of here) shiftStation(c.sessionId, c.ms / 60_000, c.time);
+  // Called as on the floor that day; a device that had several names shows them all.
+  const called = new Map<string, Set<string>>();
+  for (const b of dayBills) {
+    const stationId = b.sessionId ? sessionStation.get(b.sessionId) : undefined;
+    const name = (b.breakdown as { stationName?: string | null }).stationName;
+    if (stationId && name) called.set(stationId, (called.get(stationId) ?? new Set()).add(name));
+  }
   const stationRows = [...perStation.entries()]
     .filter(([, v]) => Math.round(v.minutes) !== 0 || v.amount !== 0)
     .map(([stationId, v]) => {
       const s = stationMap.get(stationId);
-      return { stationId, name: s?.name ?? '?', type: s?.type ?? '', tier: s?.tier ?? '', minutes: Math.round(v.minutes), amount: v.amount };
+      return { stationId, name: called.has(stationId) ? [...called.get(stationId)!].join('، ') : (s?.name ?? '?'), type: s?.type ?? '', tier: s?.tier ?? '', minutes: Math.round(v.minutes), amount: v.amount };
     })
     .sort((a, b) => b.amount - a.amount);
 

@@ -58,7 +58,7 @@ export function DailyLog({ day, isOpenDay }: { day: string; isOpenDay: boolean }
       return {
         billId: s.id,
         number: 0,
-        stationName: floor.data!.stations.find((x) => x.id === s.stationId)?.name ?? null,
+        stationName: s.deviceName ?? floor.data!.stations.find((x) => x.id === s.stationId)?.called ?? null,
         label: s.label,
         startedAt: s.startedAt,
         endedAt: s.endedAt,

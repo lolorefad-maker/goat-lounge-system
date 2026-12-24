@@ -16,6 +16,9 @@ export interface Station {
   priceAs?: string | null;
   /** Floor only: what it is played as now, and what the settings say it is. */
   kind?: DeviceKind;
+  /** Floor only: the name typed today, and what the device is called (that name, its own, or its row number). */
+  typedName?: string | null;
+  called?: string;
   own?: { type: string; tier: string; kind: DeviceKind };
 }
 
@@ -24,6 +27,8 @@ export interface FloorSession {
   kind: 'open' | 'fixed';
   status: 'running' | 'ended';
   stationId: string;
+  /** What the device is called in the ledger and on the bill. */
+  deviceName?: string | null;
   plannedMinutes: number | null;
   packageId: string | null;
   label: string | null;

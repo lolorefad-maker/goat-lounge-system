@@ -82,7 +82,8 @@ export const stations = pgTable(
     /** Hardware control config (smart plug / TV) — Phase 3. */
     device: jsonb('device').$type<Record<string, unknown> | null>(),
     active: boolean('active').notNull().default(true),
-    /** Named "VIP" on the floor today: priced as this VIP station (or 'tier:vip') while `priceAsDay` is the open day. */
+    /** The name typed on the floor today, and whose prices it brings; both count only while `priceAsDay` is the open day. */
+    typedName: text('typed_name'),
     priceAs: text('price_as'),
     priceAsDay: text('price_as_day'),
     /** "Deleted" by the owner: gone from every list, kept so past sessions and bills keep its name. */
@@ -160,6 +161,8 @@ export const sessions = pgTable(
     status: text('status').$type<SessionStatus>().notNull(),
     /** Station the session is on now (or ended on). */
     stationId: uuid('station_id').notNull(),
+    /** What that station was called on the floor (the typed name): the bill and the ledger show it. */
+    deviceName: text('device_name'),
     reservationId: uuid('reservation_id'),
     startedAt: ts('started_at').notNull(),
     endedAt: ts('ended_at'),

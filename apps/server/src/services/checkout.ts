@@ -12,6 +12,7 @@ import { z } from 'zod';
 import { mutate, type AppContext, type Record_ } from '../context';
 import type { Q, Tx } from '../db';
 import { bills, branches, businessDays, customers, dayCarries, orderItems, orders, payments, reservations, segments, sessions, shifts, stations, users } from '../db/schema';
+import { deviceName, getStation } from './stations';
 import type { Actor } from '../lib/auth';
 import { notFound } from '../lib/errors';
 import { newId } from '../lib/ids';
@@ -330,7 +331,7 @@ export async function checkoutSession(ctx: AppContext, actor: Actor, sessionId: 
 
     const items = await sessionItems(tx, s.id);
     const orderIds = [...new Set(items.map((i) => i.orderId))];
-    const [st] = await tx.select({ name: stations.name }).from(stations).where(eq(stations.id, s.stationId));
+    const stationName = s.deviceName ?? (await deviceName(tx, await getStation(tx, branch.id, s.stationId), await currentDay(tx, branch, now)));
     const paid = await sessionPaidByMethod(tx, s);
     const late = await lateShareFor(tx, s, await currentDay(tx, branch, now));
 
@@ -350,7 +351,7 @@ export async function checkoutSession(ctx: AppContext, actor: Actor, sessionId: 
       expectedTotal: input.expectedTotal,
       extra: {
         label: s.label,
-        stationName: st?.name ?? null,
+        stationName,
         startedAt: s.startedAt.getTime(),
         endedAt: s.endedAt!.getTime(),
         prepaidByMethod: paid.byMethod,
@@ -369,7 +370,7 @@ export async function checkoutSession(ctx: AppContext, actor: Actor, sessionId: 
     const earned = await earnReward(tx, record, branch, s, time.playedMs, await currentDay(tx, branch, now), now);
     if (s.customerId) {
       const [c] = await tx.select({ name: customers.name, phone: customers.phone }).from(customers).where(eq(customers.id, s.customerId));
-      if (c?.phone) forPoints = { phone: c.phone, name: c.name, playedMs: time.playedMs, sessionId: s.id, stationName: st?.name ?? null };
+      if (c?.phone) forPoints = { phone: c.phone, name: c.name, playedMs: time.playedMs, sessionId: s.id, stationName };
     }
     return { ...result, reward: earned, redeemed: redeemed ? { id: redeemed.id, minutes: redeemed.minutes, value: redeemed.value } : null };
   });

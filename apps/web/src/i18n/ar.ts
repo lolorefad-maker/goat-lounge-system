@@ -256,7 +256,7 @@ export const ar = {
   },
   sheetNames: {
     placeholder: 'اكتب اسم الجهاز…',
-    slot: 'سطر {n}',
+    slot: 'جهاز {n}',
     label: 'اسم الجهاز ({name}) بالجدول',
     hint: 'الكاشير بيكتب اسم الجهاز هون وبيقدر يغيّره. إذا كتبت VIP (أو في اي بي) بيصير VIP، وإذا كتبت VR (أو في ار) بيصير VR، وغير هيك جهاز عادي. العمود بيرجع فاضي أول كل يوم جديد.',
   },
@@ -911,7 +911,7 @@ export const ar = {
     'reservation.deleted': 'حذف حجز',
     'settings.updated': 'تعديل الإعدادات',
     'station.created': 'إضافة جهاز',
-    'station.updated': 'تعديل جهاز',
+    'station.updated': 'تعديل جهاز', 'station.price_as': 'تسمية جهاز بالصالة',
     'pricing_rule.created': 'قاعدة سعر جديدة',
     'pricing_rule.updated': 'تعديل قاعدة سعر',
     'package.created': 'باكج جديد',

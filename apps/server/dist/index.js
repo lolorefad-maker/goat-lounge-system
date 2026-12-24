@@ -153,11 +153,11 @@ function playsAs(s, priceAs, all) {
   const like3 = all.find((x) => x.id === priceAs);
   return like3 ? { kind: ownKind(like3), type: like3.type, modes: like3.type === s.type ? s.modes : like3.modes } : own;
 }
-function pricedAs(stations2, s, priceAs) {
+function pricedAs(stations3, s, priceAs) {
   if (!priceAs) return s;
   if (priceAs === PRICE_AS_VIP_TIER) return { id: "", type: s.type === "vr" ? "ps5" : s.type, tier: "vip" };
   if (priceAs === PRICE_AS_REGULAR_TIER) return { id: "", type: s.type === "vr" ? "ps5" : s.type, tier: "regular" };
-  return stations2[priceAs] ?? s;
+  return stations3[priceAs] ?? s;
 }
 function playModes(modes) {
   if (!modes.includes("single") || !modes.includes("multi") || modes.includes(THREE_HANDS)) return [...modes];
@@ -760,7 +760,8 @@ var stations = pgTable(
     /** Hardware control config (smart plug / TV) — Phase 3. */
     device: jsonb("device").$type(),
     active: boolean("active").notNull().default(true),
-    /** Named "VIP" on the floor today: priced as this VIP station (or 'tier:vip') while `priceAsDay` is the open day. */
+    /** The name typed on the floor today, and whose prices it brings; both count only while `priceAsDay` is the open day. */
+    typedName: text("typed_name"),
     priceAs: text("price_as"),
     priceAsDay: text("price_as_day"),
     /** "Deleted" by the owner: gone from every list, kept so past sessions and bills keep its name. */
@@ -831,6 +832,8 @@ var sessions = pgTable(
     status: text("status").$type().notNull(),
     /** Station the session is on now (or ended on). */
     stationId: uuid("station_id").notNull(),
+    /** What that station was called on the floor (the typed name): the bill and the ledger show it. */
+    deviceName: text("device_name"),
     reservationId: uuid("reservation_id"),
     startedAt: ts("started_at").notNull(),
     endedAt: ts("ended_at"),
@@ -1515,9 +1518,9 @@ async function linkBranchId(q) {
 async function linkStations(q) {
   const branchId = await linkBranchId(q);
   const list = await q.select({ id: stations.id, name: stations.name, type: stations.type }).from(stations).where(and3(eq3(stations.branchId, branchId), eq3(stations.active, true), isNull(stations.archivedAt))).orderBy(asc3(stations.sort), asc3(stations.name));
-  const running = await q.select({ stationId: sessions.stationId }).from(sessions).where(and3(eq3(sessions.branchId, branchId), eq3(sessions.status, "running")));
-  const busy = new Set(running.map((r) => r.stationId));
-  return { stations: list.map((s) => ({ ...s, playing: busy.has(s.id) })) };
+  const running = await q.select({ stationId: sessions.stationId, deviceName: sessions.deviceName }).from(sessions).where(and3(eq3(sessions.branchId, branchId), eq3(sessions.status, "running")));
+  const busy = new Map(running.map((r) => [r.stationId, r.deviceName]));
+  return { stations: list.map((s) => ({ ...s, name: busy.get(s.id) ?? s.name, playing: busy.has(s.id) })) };
 }
 var linkCheckinInput = z4.object({
   phone: z4.string().trim().min(6).max(20),
@@ -1528,11 +1531,12 @@ async function linkCheckin(ctx2, raw) {
   const input = linkCheckinInput.parse(raw);
   const branchId = await linkBranchId(ctx2.db);
   return mutate(ctx2, { id: null, branchId }, async (tx, record) => {
-    const [st] = await tx.select({ id: stations.id, name: stations.name }).from(stations).where(and3(eq3(stations.id, input.stationId), eq3(stations.branchId, branchId)));
+    const [st] = await tx.select().from(stations).where(and3(eq3(stations.id, input.stationId), eq3(stations.branchId, branchId)));
     if (!st) throw new DomainError("station_unknown", "Unknown device");
     const [s] = await tx.select().from(sessions).where(and3(eq3(sessions.stationId, st.id), eq3(sessions.status, "running")));
     if (!s) throw new DomainError("station_idle", "This device is not playing yet");
     const branch = await getBranch(tx, branchId);
+    const called = s.deviceName ?? st.name;
     const name = input.name && input.name !== "\u0644\u0627\u0639\u0628 GOAT" ? input.name : null;
     const c = await customerForPhone(tx, branch, { phone: input.phone, name, strict: true });
     if (!c) throw new DomainError("invalid_phone", "This phone number is not valid");
@@ -1541,9 +1545,9 @@ async function linkCheckin(ctx2, raw) {
       type: "session.customer_set",
       entity: "session",
       entityId: s.id,
-      payload: { customerId: c.id, via: "points", phone: c.phone, stationName: st.name }
+      payload: { customerId: c.id, via: "points", phone: c.phone, stationName: called }
     });
-    return { station: st.name, sessionId: s.id };
+    return { station: called, sessionId: s.id };
   });
 }
 function pushPoints(ctx2, p) {
@@ -1565,8 +1569,112 @@ function pushPoints(ctx2, p) {
 import { and as and12, desc as desc3, eq as eq12, inArray as inArray8, isNull as isNull5, lt as lt4, or as or2, sql as sql4 } from "drizzle-orm";
 import { z as z11 } from "zod";
 
+// src/services/stations.ts
+import { and as and4, asc as asc4, eq as eq4, inArray as inArray2, isNull as isNull2 } from "drizzle-orm";
+import { z as z5 } from "zod";
+async function getStation(q, branchId, id) {
+  const [s] = await q.select().from(stations).where(and4(eq4(stations.id, id), eq4(stations.branchId, branchId)));
+  if (!s) throw notFound("station");
+  return s;
+}
+function assertUsable(st, mode) {
+  if (!st.active) throw new DomainError("station_inactive", "Station is not active");
+  if (st.maintenance) throw new DomainError("station_maintenance", "Station is under maintenance");
+  if (mode && !offersMode(st.modes, mode)) throw new DomainError("invalid_mode", `Station does not offer mode "${mode}"`, { mode });
+}
+async function assertFree(q, stationId) {
+  const [busy] = await q.select({ id: sessions.id }).from(sessions).where(and4(eq4(sessions.stationId, stationId), eq4(sessions.status, "running")));
+  if (busy) throw new DomainError("station_busy", "Station already has a running session", { sessionId: busy.id });
+}
+async function holdingReservation(q, branch, stationId, now) {
+  const rows = await q.select().from(reservations).where(
+    and4(
+      eq4(reservations.branchId, branch.id),
+      eq4(reservations.stationId, stationId),
+      inArray2(reservations.status, ["confirmed"])
+    )
+  );
+  return rows.find(
+    (r) => isHolding(
+      { startAt: r.startAt.getTime(), minutes: r.minutes, deposit: r.deposit, status: r.status },
+      now,
+      branch.settings.reservations
+    )
+  ) ?? null;
+}
+var squash = (s) => s.toLowerCase().replace(/[\s._-]+/g, "");
+async function pricingLike(q, st, kind, name, now) {
+  const type = kind === "vr" ? "vr" : st.type === "vr" ? "ps5" : st.type;
+  const others = (await branchStations(q, st.branchId)).filter(
+    (s) => s.id !== st.id && s.active && s.type === type && ownKind(s) === kind && (kind !== "regular" || s.tier === "regular")
+  );
+  const like3 = others.find((s) => squash(s.name) === squash(name)) ?? others[0];
+  if (like3) return like3.id;
+  if (kind === "vr") return null;
+  const rules = await q.select().from(pricingRules).where(and4(eq4(pricingRules.branchId, st.branchId), eq4(pricingRules.active, true)));
+  const has = rules.some((r) => {
+    const m = r.match;
+    return r.effect.kind === "rate" && m.tiers?.includes(kind) && (m.endsAt == null || m.endsAt > now);
+  });
+  return has ? kind === "vip" ? PRICE_AS_VIP_TIER : PRICE_AS_REGULAR_TIER : null;
+}
+var branchStations = (q, branchId) => q.select().from(stations).where(and4(eq4(stations.branchId, branchId), isNull2(stations.archivedAt))).orderBy(asc4(stations.sort), asc4(stations.name));
+async function currentPriceAs(q, st, day, now) {
+  if (st.priceAsDay === day) return st.priceAs;
+  return ownKind(st) === "regular" ? null : pricingLike(q, st, "regular", "", now);
+}
+async function modesAs(q, st, priceAs) {
+  return priceAs ? { ...st, modes: playsAs(st, priceAs, await branchStations(q, st.branchId)).modes } : st;
+}
+async function usableAs(q, st, mode, day, now) {
+  const priceAs = await currentPriceAs(q, st, day, now);
+  const as = await modesAs(q, st, priceAs);
+  const own = st.priceAsDay !== day && !offersMode(as.modes, mode) && offersMode(st.modes, mode);
+  assertUsable(own ? st : as, mode);
+  return own ? null : priceAs;
+}
+function calledName(st, day, all) {
+  const typed = st.priceAsDay === day ? st.typedName?.trim() : "";
+  if (typed) return typed;
+  const row = all.filter((s) => s.active).findIndex((s) => s.id === st.id);
+  return ownKind(st) === "regular" || row < 0 ? st.name : `\u062C\u0647\u0627\u0632 ${row + 1}`;
+}
+var deviceName = async (q, st, day) => calledName(st, day, await branchStations(q, st.branchId));
+var stationNameInput = z5.object({ name: z5.string().trim().max(80) });
+async function nameStation(ctx2, actor, id, raw) {
+  const { name } = stationNameInput.parse(raw);
+  return mutate(ctx2, actor, async (tx, record) => {
+    const now = ctx2.clock.now();
+    const branch = await getBranch(tx, actor.branchId);
+    const st = await getStation(tx, branch.id, id);
+    const day = await currentDay(tx, branch, now);
+    const before = await currentPriceAs(tx, st, day, now);
+    const kind = typedKind(name);
+    const priceAs = kind === ownKind(st) ? null : await pricingLike(tx, st, kind, name, now);
+    if (!priceAs && kind !== ownKind(st) && kind !== "regular") throw new DomainError(kind === "vr" ? "no_vr_price" : "no_vip_price", `No ${kind} price is set`);
+    await tx.update(stations).set({ typedName: name || null, priceAs, priceAsDay: day, updatedAt: new Date(now) }).where(eq4(stations.id, id));
+    const [running] = await tx.select({ id: sessions.id, deviceName: sessions.deviceName }).from(sessions).where(and4(eq4(sessions.stationId, id), eq4(sessions.status, "running")));
+    const called = await deviceName(tx, { ...st, typedName: name, priceAsDay: day }, day);
+    const renamed = called !== await deviceName(tx, st, day) || !!running && running.deviceName !== called;
+    let repriced = false;
+    if (running) {
+      await tx.update(sessions).set({ deviceName: called }).where(eq4(sessions.id, running.id));
+      const { modes } = await modesAs(tx, st, priceAs);
+      const segs = await tx.select().from(segments).where(and4(eq4(segments.sessionId, running.id), eq4(segments.stationId, id)));
+      for (const g of segs) {
+        const mode = offersMode(modes, g.mode) ? g.mode : modes[0];
+        if (g.priceAs === priceAs && g.mode === mode) continue;
+        repriced = true;
+        await tx.update(segments).set({ priceAs, mode }).where(eq4(segments.id, g.id));
+      }
+    }
+    if (renamed || repriced || before !== priceAs) await record({ type: "station.price_as", entity: "station", entityId: id, payload: { name: called, kind, priceAs, sessionId: running?.id ?? null } });
+    return { id, priceAs, kind: priceAs || kind === ownKind(st) ? kind : ownKind(st) };
+  });
+}
+
 // src/services/carries.ts
-import { and as and4, eq as eq4, inArray as inArray2, lt } from "drizzle-orm";
+import { and as and5, eq as eq5, inArray as inArray3, lt } from "drizzle-orm";
 var AFTER_DAY_END = "after_day_end";
 var ZERO = { time: 0, items: 0, ms: 0 };
 function timelineAsOf(t, asOf) {
@@ -1578,7 +1686,7 @@ function timelineAsOf(t, asOf) {
 async function carriedSoFar(q, sessionIds) {
   const out = /* @__PURE__ */ new Map();
   if (sessionIds.length === 0) return out;
-  const rows = await q.select().from(dayCarries).where(inArray2(dayCarries.sessionId, sessionIds));
+  const rows = await q.select().from(dayCarries).where(inArray3(dayCarries.sessionId, sessionIds));
   for (const r of rows) {
     const c = out.get(r.sessionId) ?? { ...ZERO };
     c.time += r.time;
@@ -1600,12 +1708,12 @@ async function valueAsOf(q, bctx, s, segs, asOf) {
     } catch {
     }
   }
-  const rows = await q.select({ qty: orderItems.qty, unitPrice: orderItems.unitPrice }).from(orderItems).innerJoin(orders, eq4(orders.id, orderItems.orderId)).where(and4(eq4(orders.sessionId, s.id), eq4(orders.status, "open"), eq4(orderItems.voided, false), lt(orderItems.createdAt, new Date(asOf))));
+  const rows = await q.select({ qty: orderItems.qty, unitPrice: orderItems.unitPrice }).from(orderItems).innerJoin(orders, eq5(orders.id, orderItems.orderId)).where(and5(eq5(orders.sessionId, s.id), eq5(orders.status, "open"), eq5(orderItems.voided, false), lt(orderItems.createdAt, new Date(asOf))));
   const items = rows.reduce((sum, r) => sum + r.qty * r.unitPrice, 0);
   return { time, items, ms };
 }
 async function carryOpenSessions(tx, branch, day, asOf) {
-  const open = await tx.select().from(sessions).where(and4(eq4(sessions.branchId, branch.id), inArray2(sessions.status, ["running", "ended"])));
+  const open = await tx.select().from(sessions).where(and5(eq5(sessions.branchId, branch.id), inArray3(sessions.status, ["running", "ended"])));
   if (open.length === 0) return 0;
   const bctx = await loadBillingContext(tx, branch);
   const segs = await loadSegments(tx, open.map((s) => s.id));
@@ -1628,108 +1736,12 @@ async function reverseCarries(tx, branchId, sessionId, day) {
 }
 async function carriesOnDays(q, branchId, days) {
   if (days.length === 0) return [];
-  return q.select().from(dayCarries).where(and4(eq4(dayCarries.branchId, branchId), inArray2(dayCarries.businessDay, days)));
+  return q.select().from(dayCarries).where(and5(eq5(dayCarries.branchId, branchId), inArray3(dayCarries.businessDay, days)));
 }
 
 // src/services/controllers.ts
 import { and as and6, asc as asc5, eq as eq6, inArray as inArray4, lte, max } from "drizzle-orm";
 import { z as z6 } from "zod";
-
-// src/services/stations.ts
-import { and as and5, asc as asc4, eq as eq5, inArray as inArray3, isNull as isNull2 } from "drizzle-orm";
-import { z as z5 } from "zod";
-async function getStation(q, branchId, id) {
-  const [s] = await q.select().from(stations).where(and5(eq5(stations.id, id), eq5(stations.branchId, branchId)));
-  if (!s) throw notFound("station");
-  return s;
-}
-function assertUsable(st, mode) {
-  if (!st.active) throw new DomainError("station_inactive", "Station is not active");
-  if (st.maintenance) throw new DomainError("station_maintenance", "Station is under maintenance");
-  if (mode && !offersMode(st.modes, mode)) throw new DomainError("invalid_mode", `Station does not offer mode "${mode}"`, { mode });
-}
-async function assertFree(q, stationId) {
-  const [busy] = await q.select({ id: sessions.id }).from(sessions).where(and5(eq5(sessions.stationId, stationId), eq5(sessions.status, "running")));
-  if (busy) throw new DomainError("station_busy", "Station already has a running session", { sessionId: busy.id });
-}
-async function holdingReservation(q, branch, stationId, now) {
-  const rows = await q.select().from(reservations).where(
-    and5(
-      eq5(reservations.branchId, branch.id),
-      eq5(reservations.stationId, stationId),
-      inArray3(reservations.status, ["confirmed"])
-    )
-  );
-  return rows.find(
-    (r) => isHolding(
-      { startAt: r.startAt.getTime(), minutes: r.minutes, deposit: r.deposit, status: r.status },
-      now,
-      branch.settings.reservations
-    )
-  ) ?? null;
-}
-var squash = (s) => s.toLowerCase().replace(/[\s._-]+/g, "");
-async function pricingLike(q, st, kind, name, now) {
-  const type = kind === "vr" ? "vr" : st.type === "vr" ? "ps5" : st.type;
-  const others = (await branchStations(q, st.branchId)).filter(
-    (s) => s.id !== st.id && s.active && s.type === type && ownKind(s) === kind && (kind !== "regular" || s.tier === "regular")
-  );
-  const like3 = others.find((s) => squash(s.name) === squash(name)) ?? others[0];
-  if (like3) return like3.id;
-  if (kind === "vr") return null;
-  const rules = await q.select().from(pricingRules).where(and5(eq5(pricingRules.branchId, st.branchId), eq5(pricingRules.active, true)));
-  const has = rules.some((r) => {
-    const m = r.match;
-    return r.effect.kind === "rate" && m.tiers?.includes(kind) && (m.endsAt == null || m.endsAt > now);
-  });
-  return has ? kind === "vip" ? PRICE_AS_VIP_TIER : PRICE_AS_REGULAR_TIER : null;
-}
-var branchStations = (q, branchId) => q.select().from(stations).where(and5(eq5(stations.branchId, branchId), isNull2(stations.archivedAt))).orderBy(asc4(stations.sort), asc4(stations.name));
-async function currentPriceAs(q, st, day, now) {
-  if (st.priceAsDay === day) return st.priceAs;
-  return ownKind(st) === "regular" ? null : pricingLike(q, st, "regular", "", now);
-}
-async function modesAs(q, st, priceAs) {
-  return priceAs ? { ...st, modes: playsAs(st, priceAs, await branchStations(q, st.branchId)).modes } : st;
-}
-async function usableAs(q, st, mode, day, now) {
-  const priceAs = await currentPriceAs(q, st, day, now);
-  const as = await modesAs(q, st, priceAs);
-  const own = st.priceAsDay !== day && !offersMode(as.modes, mode) && offersMode(st.modes, mode);
-  assertUsable(own ? st : as, mode);
-  return own ? null : priceAs;
-}
-var stationNameInput = z5.object({ name: z5.string().trim().max(80) });
-async function nameStation(ctx2, actor, id, raw) {
-  const { name } = stationNameInput.parse(raw);
-  return mutate(ctx2, actor, async (tx, record) => {
-    const now = ctx2.clock.now();
-    const branch = await getBranch(tx, actor.branchId);
-    const st = await getStation(tx, branch.id, id);
-    const day = await currentDay(tx, branch, now);
-    const before = await currentPriceAs(tx, st, day, now);
-    const kind = typedKind(name);
-    const priceAs = kind === ownKind(st) ? null : await pricingLike(tx, st, kind, name, now);
-    if (!priceAs && kind !== ownKind(st) && kind !== "regular") throw new DomainError(kind === "vr" ? "no_vr_price" : "no_vip_price", `No ${kind} price is set`);
-    await tx.update(stations).set({ priceAs, priceAsDay: day, updatedAt: new Date(now) }).where(eq5(stations.id, id));
-    const [running] = await tx.select({ id: sessions.id }).from(sessions).where(and5(eq5(sessions.stationId, id), eq5(sessions.status, "running")));
-    let repriced = false;
-    if (running) {
-      const { modes } = await modesAs(tx, st, priceAs);
-      const segs = await tx.select().from(segments).where(and5(eq5(segments.sessionId, running.id), eq5(segments.stationId, id)));
-      for (const g of segs) {
-        const mode = offersMode(modes, g.mode) ? g.mode : modes[0];
-        if (g.priceAs === priceAs && g.mode === mode) continue;
-        repriced = true;
-        await tx.update(segments).set({ priceAs, mode }).where(eq5(segments.id, g.id));
-      }
-    }
-    if (repriced || before !== priceAs) await record({ type: "station.price_as", entity: "station", entityId: id, payload: { name, kind, priceAs, sessionId: running?.id ?? null } });
-    return { id, priceAs, kind: priceAs || kind === ownKind(st) ? kind : ownKind(st) };
-  });
-}
-
-// src/services/controllers.ts
 var addControllersInput = z6.object({ count: z6.number().int().min(1).max(50) });
 var chargeInput = z6.object({ minutes: z6.number().int().min(5).max(24 * 60).optional() });
 var assignInput = z6.object({ stationId: z6.uuid().nullable() });
@@ -1938,7 +1950,7 @@ async function sessionsLog(q, branchId, day) {
   const carries = await carriesOnDays(q, branchId, [day]);
   const carriedRows = [];
   if (carries.length) {
-    const sess = await q.select({ id: sessions.id, label: sessions.label, startedAt: sessions.startedAt, status: sessions.status, billId: sessions.billId, closedAt: sessions.closedAt, sessionEnd: sessions.endedAt, stationName: stations.name }).from(sessions).leftJoin(stations, eq7(stations.id, sessions.stationId)).where(inArray5(sessions.id, carries.map((c) => c.sessionId)));
+    const sess = await q.select({ id: sessions.id, label: sessions.label, startedAt: sessions.startedAt, status: sessions.status, billId: sessions.billId, closedAt: sessions.closedAt, sessionEnd: sessions.endedAt, deviceName: sessions.deviceName, stationName: stations.name }).from(sessions).leftJoin(stations, eq7(stations.id, sessions.stationId)).where(inArray5(sessions.id, carries.map((c) => c.sessionId)));
     const byId = new Map(sess.map((x) => [x.id, x]));
     const billIds = sess.map((x) => x.billId).filter((x) => !!x);
     const [billRows2, billPays] = billIds.length ? await Promise.all([
@@ -1953,7 +1965,7 @@ async function sessionsLog(q, branchId, day) {
       carriedRows.push({
         billId: c.id,
         number: 0,
-        stationName: x?.stationName ?? null,
+        stationName: x?.deviceName ?? x?.stationName ?? null,
         label: x?.label ?? null,
         startedAt: x?.startedAt.getTime() ?? null,
         // Until the day's end — or until it stopped, if it stopped before (and was paid after).
@@ -2264,9 +2276,15 @@ async function buildDayReport(q, branch, day, now) {
   };
   for (const [sessionId, c] of earlier) shiftStation(sessionId, -c.ms / 6e4, -c.time);
   for (const c of here2) shiftStation(c.sessionId, c.ms / 6e4, c.time);
+  const called = /* @__PURE__ */ new Map();
+  for (const b of dayBills) {
+    const stationId = b.sessionId ? sessionStation.get(b.sessionId) : void 0;
+    const name = b.breakdown.stationName;
+    if (stationId && name) called.set(stationId, (called.get(stationId) ?? /* @__PURE__ */ new Set()).add(name));
+  }
   const stationRows = [...perStation.entries()].filter(([, v]) => Math.round(v.minutes) !== 0 || v.amount !== 0).map(([stationId, v]) => {
     const s = stationMap.get(stationId);
-    return { stationId, name: s?.name ?? "?", type: s?.type ?? "", tier: s?.tier ?? "", minutes: Math.round(v.minutes), amount: v.amount };
+    return { stationId, name: called.has(stationId) ? [...called.get(stationId)].join("\u060C ") : s?.name ?? "?", type: s?.type ?? "", tier: s?.tier ?? "", minutes: Math.round(v.minutes), amount: v.amount };
   }).sort((a, b) => b.amount - a.amount);
   const billIds = dayBills.map((b) => b.id);
   const soldItems = billIds.length ? await q.select({ productId: orderItems.productId, name: orderItems.name, qty: orderItems.qty, unitPrice: orderItems.unitPrice }).from(orderItems).innerJoin(orders, eq9(orders.id, orderItems.orderId)).where(and9(inArray6(orders.billId, billIds), eq9(orderItems.voided, false))) : [];
@@ -2665,7 +2683,8 @@ async function startSession(ctx2, actor, raw) {
     const now = ctx2.clock.now();
     const branch = await getBranch(tx, actor.branchId);
     const station2 = await getStation(tx, branch.id, input.stationId);
-    const priceAs = await usableAs(tx, station2, input.mode, await currentDay(tx, branch, now), now);
+    const day = await currentDay(tx, branch, now);
+    const priceAs = await usableAs(tx, station2, input.mode, day, now);
     await assertFree(tx, station2.id);
     const hold = await holdingReservation(tx, branch, station2.id, now);
     if (hold && hold.id !== input.reservationId && !input.overrideReservation) {
@@ -2707,6 +2726,7 @@ async function startSession(ctx2, actor, raw) {
       label: input.label || reservation?.customerName || null,
       status: "running",
       stationId: station2.id,
+      deviceName: await deviceName(tx, station2, day),
       reservationId: reservation?.id ?? null,
       startedAt: new Date(effectiveStart),
       createdBy: actor.id
@@ -2768,10 +2788,13 @@ async function sessionAction(ctx2, actor, id, raw) {
     if (!cur) throw new DomainError("session_not_running", "Session is not running");
     const plan = planAction(toTimeline(s, segs).segments, action, now);
     let priceAs = plan.open?.priceAs ?? null;
+    let called = s.deviceName;
     if (action.type === "transfer") {
       const target = await getStation(tx, actor.branchId, action.stationId);
       await assertFree(tx, target.id);
-      priceAs = await usableAs(tx, target, cur.mode, await currentDay(tx, await getBranch(tx, actor.branchId), now), now);
+      const day = await currentDay(tx, await getBranch(tx, actor.branchId), now);
+      priceAs = await usableAs(tx, target, cur.mode, day, now);
+      called = await deviceName(tx, target, day);
     }
     if (action.type === "mode") {
       assertUsable(await modesAs(tx, await getStation(tx, actor.branchId, cur.stationId), cur.priceAs), action.mode);
@@ -2789,6 +2812,7 @@ async function sessionAction(ctx2, actor, id, raw) {
       });
     }
     await tx.update(sessions).set({
+      deviceName: called,
       updatedAt: new Date(now),
       ...action.type === "transfer" ? { stationId: action.stationId } : {},
       ...action.type === "end" ? { status: "ended", endedAt: new Date(now) } : {}
@@ -3169,7 +3193,7 @@ async function checkoutSession(ctx2, actor, sessionId, raw) {
     }
     const items = await sessionItems(tx, s.id);
     const orderIds = [...new Set(items.map((i) => i.orderId))];
-    const [st] = await tx.select({ name: stations.name }).from(stations).where(eq12(stations.id, s.stationId));
+    const stationName = s.deviceName ?? await deviceName(tx, await getStation(tx, branch.id, s.stationId), await currentDay(tx, branch, now));
     const paid = await sessionPaidByMethod(tx, s);
     const late = await lateShareFor(tx, s, await currentDay(tx, branch, now));
     const result = await finalize(tx, record, ctx2, actor, branch, {
@@ -3188,7 +3212,7 @@ async function checkoutSession(ctx2, actor, sessionId, raw) {
       expectedTotal: input.expectedTotal,
       extra: {
         label: s.label,
-        stationName: st?.name ?? null,
+        stationName,
         startedAt: s.startedAt.getTime(),
         endedAt: s.endedAt.getTime(),
         prepaidByMethod: paid.byMethod
@@ -3202,7 +3226,7 @@ async function checkoutSession(ctx2, actor, sessionId, raw) {
     const earned = await earnReward(tx, record, branch, s, time.playedMs, await currentDay(tx, branch, now), now);
     if (s.customerId) {
       const [c] = await tx.select({ name: customers.name, phone: customers.phone }).from(customers).where(eq12(customers.id, s.customerId));
-      if (c?.phone) forPoints = { phone: c.phone, name: c.name, playedMs: time.playedMs, sessionId: s.id, stationName: st?.name ?? null };
+      if (c?.phone) forPoints = { phone: c.phone, name: c.name, playedMs: time.playedMs, sessionId: s.id, stationName };
     }
     return { ...result, reward: earned, redeemed: redeemed ? { id: redeemed.id, minutes: redeemed.minutes, value: redeemed.value } : null };
   });
@@ -3696,13 +3720,14 @@ async function floorSnapshot(q, branchId, now) {
     )
   );
   const stationsNow = [];
-  for (const { priceAsDay, ...s } of stationRows) {
+  for (const st of stationRows) {
+    const { priceAsDay, typedName, ...s } = st;
     const on = live.find((x) => x.stationId === s.id && x.status === "running");
     const seg = on && (segs.get(on.id) ?? []).filter((g) => g.stationId === s.id).at(-1);
-    const priceAs = seg ? seg.priceAs : await currentPriceAs(q, { ...s, priceAsDay }, day, now);
-    const as = playsAs(s, priceAs, stationRows);
+    const priceAs = seg ? seg.priceAs : await currentPriceAs(q, st, day, now);
+    const as = playsAs(st, priceAs, stationRows);
     const tier = as.kind === "vip" ? "vip" : s.tier === "vip" ? "regular" : s.tier;
-    stationsNow.push({ ...s, priceAs, kind: as.kind, type: as.type, modes: as.modes, tier, own: { type: s.type, tier: s.tier, kind: ownKind(s) } });
+    stationsNow.push({ ...s, typedName: priceAsDay === day ? typedName : null, called: calledName(st, day, stationRows), priceAs, kind: as.kind, type: as.type, modes: as.modes, tier, own: { type: s.type, tier: s.tier, kind: ownKind(s) } });
   }
   return {
     now,
@@ -3750,6 +3775,8 @@ async function floorSnapshot(q, branchId, now) {
         kind: s.kind,
         status: s.status,
         stationId: s.stationId,
+        /** What the device is called in the ledger and on the bill. */
+        deviceName: s.deviceName ?? null,
         plannedMinutes: s.plannedMinutes,
         packageId: s.packageId,
         label: s.label,

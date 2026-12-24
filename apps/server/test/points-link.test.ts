@@ -41,9 +41,9 @@ describe('points site link', () => {
     const before = h.published.length;
     const r = await link('POST', '/api/points-link/checkin', { phone: '0791112222', name: 'كريم', stationId: st.id });
     expect(r.status).toBe(200);
-    expect(r.json.station).toBe('VIP-1');
+    expect(r.json.station).toBe('جهاز 11');
     const evt = h.published.slice(before).find((e) => e.type === 'session.customer_set');
-    expect(evt?.payload).toMatchObject({ via: 'points', phone: '962791112222', stationName: 'VIP-1' });
+    expect(evt?.payload).toMatchObject({ via: 'points', phone: '962791112222', stationName: 'جهاز 11' });
     const floor = await h.floor();
     const live = floor.sessions.find((x: Json) => x.id === s.json.id);
     expect(live.customer).toMatchObject({ phone: '962791112222', name: 'كريم' });
@@ -60,6 +60,6 @@ describe('points site link', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe('http://points.test/api/link/earn');
     expect(calls[0].headers['x-link-key']).toBe(KEY);
-    expect(calls[0].body).toMatchObject({ phone: '962791112222', name: 'كريم', minutes: 90, ref: s.json.id, station: 'VIP-1' });
+    expect(calls[0].body).toMatchObject({ phone: '962791112222', name: 'كريم', minutes: 90, ref: s.json.id, station: 'جهاز 11' });
   });
 });

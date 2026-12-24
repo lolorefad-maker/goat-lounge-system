@@ -29,7 +29,7 @@ import {
 } from './common';
 import { handOverControllers, moveStationControllers, returnStationControllers } from './controllers';
 import { insertOrder, voidItems } from './orders';
-import { assertFree, assertUsable, getStation, holdingReservation, modesAs, usableAs } from './stations';
+import { assertFree, assertUsable, getStation, deviceName, holdingReservation, modesAs, usableAs } from './stations';
 import { reverseCarries } from './carries';
 import { customerForPhone } from './rewards';
 
@@ -91,7 +91,8 @@ export async function startSession(ctx: AppContext, actor: Actor, raw: unknown) 
     const now = ctx.clock.now();
     const branch = await getBranch(tx, actor.branchId);
     const station = await getStation(tx, branch.id, input.stationId);
-    const priceAs = await usableAs(tx, station, input.mode, await currentDay(tx, branch, now), now);
+    const day = await currentDay(tx, branch, now);
+    const priceAs = await usableAs(tx, station, input.mode, day, now);
     await assertFree(tx, station.id);
 
     const hold = await holdingReservation(tx, branch, station.id, now);
@@ -145,6 +146,7 @@ export async function startSession(ctx: AppContext, actor: Actor, raw: unknown) 
       label: input.label || reservation?.customerName || null,
       status: 'running',
       stationId: station.id,
+      deviceName: await deviceName(tx, station, day),
       reservationId: reservation?.id ?? null,
       startedAt: new Date(effectiveStart),
       createdBy: actor.id,
@@ -216,11 +218,14 @@ export async function sessionAction(ctx: AppContext, actor: Actor, id: string, r
 
     const plan = planAction(toTimeline(s, segs).segments, action, now);
     let priceAs = plan.open?.priceAs ?? null;
+    let called = s.deviceName;
 
     if (action.type === 'transfer') {
       const target = await getStation(tx, actor.branchId, action.stationId);
       await assertFree(tx, target.id);
-      priceAs = await usableAs(tx, target, cur.mode, await currentDay(tx, await getBranch(tx, actor.branchId), now), now);
+      const day = await currentDay(tx, await getBranch(tx, actor.branchId), now);
+      priceAs = await usableAs(tx, target, cur.mode, day, now);
+      called = await deviceName(tx, target, day);
     }
     if (action.type === 'mode') {
       assertUsable(await modesAs(tx, await getStation(tx, actor.branchId, cur.stationId), cur.priceAs), action.mode);
@@ -241,6 +246,7 @@ export async function sessionAction(ctx: AppContext, actor: Actor, id: string, r
     await tx
       .update(sessions)
       .set({
+        deviceName: called,
         updatedAt: new Date(now),
         ...(action.type === 'transfer' ? { stationId: action.stationId } : {}),
         ...(action.type === 'end' ? { status: 'ended' as const, endedAt: new Date(now) } : {}),

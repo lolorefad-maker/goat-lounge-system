@@ -33,11 +33,11 @@ export async function linkStations(q: Q) {
     .where(and(eq(stations.branchId, branchId), eq(stations.active, true), isNull(stations.archivedAt)))
     .orderBy(asc(stations.sort), asc(stations.name));
   const running = await q
-    .select({ stationId: sessions.stationId })
+    .select({ stationId: sessions.stationId, deviceName: sessions.deviceName })
     .from(sessions)
     .where(and(eq(sessions.branchId, branchId), eq(sessions.status, 'running')));
-  const busy = new Set(running.map((r) => r.stationId));
-  return { stations: list.map((s) => ({ ...s, playing: busy.has(s.id) })) };
+  const busy = new Map(running.map((r) => [r.stationId, r.deviceName]));
+  return { stations: list.map((s) => ({ ...s, name: busy.get(s.id) ?? s.name, playing: busy.has(s.id) })) };
 }
 
 export const linkCheckinInput = z.object({
@@ -52,7 +52,7 @@ export async function linkCheckin(ctx: AppContext, raw: unknown) {
   const branchId = await linkBranchId(ctx.db);
   return mutate(ctx, { id: null, branchId }, async (tx, record) => {
     const [st] = await tx
-      .select({ id: stations.id, name: stations.name })
+      .select()
       .from(stations)
       .where(and(eq(stations.id, input.stationId), eq(stations.branchId, branchId)));
     if (!st) throw new DomainError('station_unknown', 'Unknown device');
@@ -62,6 +62,7 @@ export async function linkCheckin(ctx: AppContext, raw: unknown) {
       .where(and(eq(sessions.stationId, st.id), eq(sessions.status, 'running')));
     if (!s) throw new DomainError('station_idle', 'This device is not playing yet');
     const branch = await getBranch(tx, branchId);
+    const called = s.deviceName ?? st.name;
     const name = input.name && input.name !== 'لاعب GOAT' ? input.name : null;
     const c = await customerForPhone(tx, branch, { phone: input.phone, name, strict: true });
     if (!c) throw new DomainError('invalid_phone', 'This phone number is not valid');
@@ -73,9 +74,9 @@ export async function linkCheckin(ctx: AppContext, raw: unknown) {
       type: 'session.customer_set',
       entity: 'session',
       entityId: s.id,
-      payload: { customerId: c.id, via: 'points', phone: c.phone, stationName: st.name },
+      payload: { customerId: c.id, via: 'points', phone: c.phone, stationName: called },
     });
-    return { station: st.name, sessionId: s.id };
+    return { station: called, sessionId: s.id };
   });
 }
 

@@ -65,7 +65,7 @@ export function useTimeAlerts(opts: { stationId?: string; toasts?: boolean } = {
     });
 
     for (const a of actions) {
-      const station = data.stations.find((x) => x.id === a.stationId)?.name ?? '';
+      const station = data.sessions.find((s) => s.id === a.sessionId)?.deviceName ?? data.stations.find((x) => x.id === a.stationId)?.called ?? '';
       const label = data.sessions.find((s) => s.id === a.sessionId)?.label ?? undefined;
       if (a.kind === 'soon') {
         if (sound) playChime();
