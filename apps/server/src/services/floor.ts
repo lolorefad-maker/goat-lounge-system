@@ -1,10 +1,11 @@
-import { MINUTE } from '@lounge/core';
+import { MINUTE, ownKind, playsAs } from '@lounge/core';
 import { and, eq, gte, inArray, lt } from 'drizzle-orm';
 import type { Q } from '../db';
 import { customers, orderItems, orders, payments, reservations, sessions, users } from '../db/schema';
 import { carriedSoFar } from './carries';
 import { currentDay, getBranch, loadSegments } from './common';
 import { listControllers } from './controllers';
+import { currentPriceAs } from './stations';
 import { currentShift, uncountedShifts } from './shifts';
 import { listArchivedStations, listPackages, listRules, listStations } from './settings';
 
@@ -77,6 +78,17 @@ export async function floorSnapshot(q: Q, branchId: string, now: number) {
       ),
     );
 
+  // What each device is right now: what whoever is on it pays, else the name typed today (none = regular).
+  const stationsNow = [];
+  for (const { priceAsDay, ...s } of stationRows) {
+    const on = live.find((x) => x.stationId === s.id && x.status === 'running');
+    const seg = on && (segs.get(on.id) ?? []).filter((g) => g.stationId === s.id).at(-1);
+    const priceAs = seg ? seg.priceAs : await currentPriceAs(q, { ...s, priceAsDay }, day, now);
+    const as = playsAs(s, priceAs, stationRows);
+    const tier = as.kind === 'vip' ? 'vip' : s.tier === 'vip' ? 'regular' : s.tier;
+    stationsNow.push({ ...s, priceAs, kind: as.kind, type: as.type, modes: as.modes, tier, own: { type: s.type, tier: s.tier, kind: ownKind(s) } });
+  }
+
   return {
     now,
     day,
@@ -92,8 +104,8 @@ export async function floorSnapshot(q: Q, branchId: string, now: number) {
     shift,
     /** Drawers the day's end closed by itself and nobody counted yet. */
     uncountedShifts: uncounted,
-    // A VIP name typed on an earlier day no longer counts.
-    stations: stationRows.map(({ priceAsDay, ...s }) => ({ ...s, priceAs: priceAsDay === day ? s.priceAs : null })),
+    /** `kind`, `type`, `modes`, `tier`: as played now; `own`: as set in the settings. */
+    stations: stationsNow,
     /** Deleted stations (id + name), so past sessions in the ledger still name their station. */
     archivedStations,
     rules,

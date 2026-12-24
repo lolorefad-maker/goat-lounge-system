@@ -29,7 +29,7 @@ import {
 } from './common';
 import { handOverControllers, moveStationControllers, returnStationControllers } from './controllers';
 import { insertOrder, voidItems } from './orders';
-import { activePriceAs, assertFree, assertUsable, getStation, holdingReservation } from './stations';
+import { assertFree, assertUsable, getStation, holdingReservation, modesAs, usableAs } from './stations';
 import { reverseCarries } from './carries';
 import { customerForPhone } from './rewards';
 
@@ -91,7 +91,7 @@ export async function startSession(ctx: AppContext, actor: Actor, raw: unknown) 
     const now = ctx.clock.now();
     const branch = await getBranch(tx, actor.branchId);
     const station = await getStation(tx, branch.id, input.stationId);
-    assertUsable(station, input.mode);
+    const priceAs = await usableAs(tx, station, input.mode, await currentDay(tx, branch, now), now);
     await assertFree(tx, station.id);
 
     const hold = await holdingReservation(tx, branch, station.id, now);
@@ -156,7 +156,7 @@ export async function startSession(ctx: AppContext, actor: Actor, raw: unknown) 
       mode: input.mode,
       paused: false,
       startedAt: new Date(effectiveStart),
-      priceAs: activePriceAs(station, await currentDay(tx, branch, now)),
+      priceAs,
     });
 
     await handOverControllers(tx, record, branch.id, station.id, input.controllerIds, now, id);
@@ -219,12 +219,11 @@ export async function sessionAction(ctx: AppContext, actor: Actor, id: string, r
 
     if (action.type === 'transfer') {
       const target = await getStation(tx, actor.branchId, action.stationId);
-      assertUsable(target, cur.mode);
       await assertFree(tx, target.id);
-      priceAs = activePriceAs(target, await currentDay(tx, await getBranch(tx, actor.branchId), now));
+      priceAs = await usableAs(tx, target, cur.mode, await currentDay(tx, await getBranch(tx, actor.branchId), now), now);
     }
     if (action.type === 'mode') {
-      assertUsable(await getStation(tx, actor.branchId, cur.stationId), action.mode);
+      assertUsable(await modesAs(tx, await getStation(tx, actor.branchId, cur.stationId), cur.priceAs), action.mode);
     }
 
     await tx.update(segments).set({ endedAt: new Date(now) }).where(eq(segments.id, cur.id));
@@ -294,7 +293,7 @@ export async function reopenSession(ctx: AppContext, actor: Actor, id: string) {
     const segs = (await loadSegments(tx, [id])).get(id) ?? [];
     const last = segs.at(-1);
     const station = await getStation(tx, actor.branchId, s.stationId);
-    assertUsable(station, last?.mode);
+    assertUsable(await modesAs(tx, station, last?.priceAs ?? null), last?.mode);
     await assertFree(tx, station.id);
     await tx.insert(segments).values({
       id: newId(),

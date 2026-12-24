@@ -29,6 +29,7 @@ import { post } from '../../lib/api';
 import { can, useAuth } from '../../lib/auth';
 import { useSlowNow } from '../../lib/clock';
 import { useFmt } from '../../lib/format';
+import { isSlot, useShownName } from './shownName';
 import { isVip, sessionClock, type StationView } from '../../lib/live';
 import { useBranch, useProducts, useSessionBill } from '../../lib/queries';
 import type { Floor } from '../../lib/types';
@@ -66,6 +67,7 @@ export function SessionSheet({
   const [ctrlId, setCtrlId] = useState<string | null>(null);
   const [addCtrlOpen, setAddCtrlOpen] = useState(false);
   const now = useSlowNow(floor);
+  const shownName = useShownName(floor);
   const atStation = floor.controllers.filter((c) => c.stationId === session.stationId);
   const ctrl = floor.controllers.find((c) => c.id === ctrlId) ?? null;
 
@@ -101,18 +103,18 @@ export function SessionSheet({
         title={
           <>
             <TypeIcon type={station.type} className="size-5 text-muted" />
-            <span className="num">{station.name}</span>
+            <span className="num">{shownName(station.id)}</span>
             {isVip(station) && <VipBadge />}
           </>
         }
-        description={[station.zone, tk('modes', mode)].filter(Boolean).join(' · ')}
+        description={[isSlot(station) ? null : station.zone, tk('modes', mode)].filter(Boolean).join(' · ')}
         headerExtra={<StatusBadge status={status} />}
         footer={
           manage && (
             <div className="flex flex-col gap-2">
               {/* Pay or forget: a device is never closed "to be paid later". */}
               <div className={session.paid === 0 ? 'grid grid-cols-[auto_1fr] gap-2' : undefined}>
-                {session.paid === 0 && <ForgetButton size="xl" sessionId={session.id} stationName={station.name} onDone={onClose} />}
+                {session.paid === 0 && <ForgetButton size="xl" sessionId={session.id} stationName={shownName(station.id)} onDone={onClose} />}
                 <Button variant="primary" size="xl" block onClick={() => onCheckout(session.id)}>
                   {ended ? t('floor.pay') : t('session.endPay')} · <Money value={Math.abs(due)} />
                 </Button>
@@ -521,6 +523,7 @@ function TransferModal({
 }) {
   const { t, tk } = useT();
   const { busy, run } = useAction();
+  const shownName = useShownName(floor);
   const busyStations = new Set(floor.sessions.filter((s) => s.status === 'running').map((s) => s.stationId));
   const candidates = floor.stations.filter((s) => s.active && !s.maintenance && s.id !== currentStationId && !busyStations.has(s.id) && offersMode(s.modes, mode));
 
@@ -542,11 +545,11 @@ function TransferModal({
             >
               <span className="flex items-center gap-2 font-semibold">
                 <TypeIcon type={s.type} className="size-4 text-muted" />
-                <span className="num">{s.name}</span>
+                <span className="num">{shownName(s.id)}</span>
                 {isVip(s) && <VipBadge />}
               </span>
               <span className="text-xs text-muted">
-                {s.zone} · {tk('tiers', s.tier)}
+                {[isSlot(s) ? null : s.zone, tk('tiers', s.tier)].filter(Boolean).join(' · ')}
               </span>
             </button>
           ))}

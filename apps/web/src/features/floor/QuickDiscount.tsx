@@ -68,8 +68,8 @@ export function QuickDiscountButton({ floor, ctx, now }: { floor: Floor; ctx: Bi
 
   const scopes = useMemo(() => {
     const out = [{ value: 'all', label: t('common.all') }];
-    for (const type of [...new Set(floor.stations.map((s) => s.type))]) out.push({ value: `type:${type}`, label: tk('types', type) });
-    if (floor.stations.some((s) => s.tier === 'vip')) out.push({ value: 'tier:vip', label: 'VIP' });
+    for (const type of [...new Set(floor.stations.map((s) => s.own?.type ?? s.type))]) out.push({ value: `type:${type}`, label: tk('types', type) });
+    if (floor.stations.some((s) => (s.own?.tier ?? s.tier) === 'vip')) out.push({ value: 'tier:vip', label: 'VIP' });
     return out;
   }, [floor.stations, t, tk]);
 
@@ -79,7 +79,10 @@ export function QuickDiscountButton({ floor, ctx, now }: { floor: Floor; ctx: Bi
   // Priced by the real engine with the discount added as it will be saved (it replaces any other
   // running % rule such as a happy hour — percents never stack).
   const example = useMemo(() => {
-    const st = floor.stations.find((s) => s.active && (scope === 'all' || (scope.startsWith('type:') ? s.type === scope.slice(5) : s.tier === scope.slice(5))));
+    // By the settings' own classes, whatever the rows are named today.
+    const st = floor.stations
+      .map((s) => ({ ...s, ...s.own, priceAs: null }))
+      .find((s) => s.active && (scope === 'all' || (scope.startsWith('type:') ? s.type === scope.slice(5) : s.tier === scope.slice(5))));
     if (!st || !valid) return null;
     const mode = st.modes[0] ?? 'single';
     const before = rateNow(ctx, st, mode, now);

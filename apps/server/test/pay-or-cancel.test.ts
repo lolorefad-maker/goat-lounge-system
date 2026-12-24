@@ -64,6 +64,7 @@ describe('pay or cancel', () => {
 });
 
 describe('VIP typed on the floor', () => {
+  const row = async (n: string) => (await h.floor()).stations.find((x: Json) => x.name === n);
   const name = (st: string, n: string, token = h.tokens.cashier) => h.api('POST', `/api/stations/${station(st).id}/name`, { name: n }, token);
 
   it('changes the price of a device someone is on, and back', async () => {
@@ -95,37 +96,56 @@ describe('VIP typed on the floor', () => {
     await h.api('POST', `/api/sessions/${s}/void`, { reason: 'تنظيف' }, h.tokens.manager);
   });
 
-  it('any other name on a VIP device gives the regular price; VIP or no name gives its own back', async () => {
-    const s = (await start('VIP-3')).json.id;
-    h.advance(60);
-    expect((await bill(s)).time.total).toBe(4000);
-    expect((await name('VIP-3', 'جهاز 13')).json.priceAs).toBe(station('PS-01').id);
-    expect((await bill(s)).time.total).toBe(2000);
-    expect((await name('VIP-3', 'VIP 13')).json.priceAs).toBeNull();
-    expect((await bill(s)).time.total).toBe(4000);
-    await name('VIP-3', 'جهاز 13');
-    expect((await name('VIP-3', '')).json.priceAs).toBeNull();
-    expect((await bill(s)).time.total).toBe(4000);
-    await h.api('POST', `/api/sessions/${s}/void`, { reason: 'تنظيف' }, h.tokens.manager);
+  it('no row is reserved: a VIP or VR device is a regular one until its name says otherwise', async () => {
+    for (const n of ['VIP-3', 'VR-1']) {
+      expect(await row(n)).toMatchObject({ kind: 'regular', type: 'ps5', tier: 'regular', modes: ['single', 'multi'], priceAs: station('PS-01').id });
+      const s = (await start(n)).json.id;
+      h.advance(60);
+      const cost = async (typed: string) => {
+        expect((await name(n, typed)).status).toBe(200);
+        return (await bill(s)).time.total;
+      };
+      expect((await bill(s)).time.total).toBe(2000);
+      expect(await cost('في اي بي')).toBe(4000);
+      expect(await row(n)).toMatchObject({ kind: 'vip', type: 'ps5' });
+      expect(await cost('جهاز 13')).toBe(2000);
+      expect(await cost('في ار')).toBe(8000);
+      expect(await row(n)).toMatchObject({ kind: 'vr', type: 'vr', modes: ['standard'] });
+      expect(await cost('')).toBe(2000);
+      await h.api('POST', `/api/sessions/${s}/void`, { reason: 'تنظيف' }, h.tokens.manager);
+    }
   });
 
-  it('a new device is regular, and changing the class in the settings drops the typed name', async () => {
+  it('a regular device typed VR plays and costs as a VR one', async () => {
+    expect((await name('PS-08', 'VR 2')).json.kind).toBe('vr');
+    expect((await start('PS-08')).json.code).toBe('invalid_mode');
+    const s = (await start('PS-08', 'standard')).json.id;
+    h.advance(60);
+    expect((await bill(s)).time.total).toBe(8000);
+    await h.api('POST', `/api/sessions/${s}/void`, { reason: 'تنظيف' }, h.tokens.manager);
+    await name('PS-08', '');
+    expect((await row('PS-08')).kind).toBe('regular');
+  });
+
+  it('a new device is regular, and changing its class in the settings drops what was typed', async () => {
     const body = { name: 'جهاز 17', type: 'ps5', tier: 'regular', zone: 'الصالة', modes: ['single', 'multi'], sort: 16 };
     const id = (await h.api('POST', '/api/settings/stations', body, h.tokens.owner)).json.id;
-    const now = async () => (await h.floor()).stations.find((x: Json) => x.id === id);
-    expect(await now()).toMatchObject({ tier: 'regular', priceAs: null });
+    expect(await row('جهاز 17')).toMatchObject({ kind: 'regular', priceAs: null });
     await h.api('POST', `/api/stations/${id}/name`, { name: 'VIP' }, h.tokens.cashier);
-    expect((await now()).priceAs).not.toBeNull();
+    expect((await row('جهاز 17')).kind).toBe('vip');
     await h.api('PATCH', `/api/settings/stations/${id}`, { ...body, tier: 'vip' }, h.tokens.owner);
-    expect(await now()).toMatchObject({ tier: 'vip', priceAs: null });
+    expect(await row('جهاز 17')).toMatchObject({ kind: 'regular', own: { tier: 'vip' } });
+    await h.api('DELETE', `/api/settings/stations/${id}`, undefined, h.tokens.owner);
   });
 
   it('ends with the day, but not for whoever is still playing', async () => {
     const s = (await start('PS-06')).json.id;
     h.advance(60);
     expect((await h.api('POST', '/api/days/close', {}, h.tokens.manager)).status).toBe(200);
-    expect((await h.floor()).stations.find((x: Json) => x.name === 'PS-06').priceAs).toBeNull();
+    expect((await row('PS-06')).kind).toBe('vip');
     expect((await bill(s)).time.total).toBe(4000);
+    await h.api('POST', `/api/sessions/${s}/void`, { reason: 'تنظيف' }, h.tokens.manager);
+    expect(await row('PS-06')).toMatchObject({ kind: 'regular', priceAs: null });
   });
 });
 
@@ -134,5 +154,6 @@ it('3 Hands and GTA 6 can be played on any 2/4 Hands device', async () => {
   h.advance(60);
   expect((await bill(s)).time.total).toBe(2500); // between 2.000 and 3.000
   expect((await h.api('POST', `/api/sessions/${s}/action`, { type: 'mode', mode: 'gta6' }, h.tokens.cashier)).status).toBe(200);
+  await h.api('POST', `/api/stations/${station('VR-1').id}/name`, { name: 'VR' }, h.tokens.cashier);
   expect((await h.api('POST', '/api/sessions', { stationId: station('VR-1').id, mode: 'triple', kind: 'open' }, h.tokens.cashier)).json.code).toBe('invalid_mode');
 });

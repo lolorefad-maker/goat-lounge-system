@@ -12,6 +12,7 @@ import { can, useAuth } from '../../lib/auth';
 import { serverNow } from '../../lib/clock';
 import { useFmt } from '../../lib/format';
 import { ForgetButton } from '../floor/ForgetSession';
+import { useShownName } from '../floor/shownName';
 import { useFloor, useSessionBill } from '../../lib/queries';
 import type { Bill } from '../../lib/types';
 import { PhoneField } from '../rewards/PhoneField';
@@ -43,6 +44,7 @@ function CheckoutInner({ sessionId, onClose }: { sessionId: string; onClose: () 
   const { t, lang } = useT();
   const f = useFmt();
   const floor = useFloor();
+  const shownName = useShownName(floor.data);
   // The device keeps running until the money is confirmed; what is shown is priced at this moment.
   const [at, setAt] = useState(() => Math.floor(serverNow()));
   const sessionBill = useSessionBill(sessionId, at);
@@ -143,7 +145,7 @@ function CheckoutInner({ sessionId, onClose }: { sessionId: string; onClose: () 
   const print = async () => {
     if (!done || !floor.data) return;
     const bill = await get<Bill>(`/api/bills/${done.billId}`);
-    printReceipt(bill, { branchName: floor.data.branch.name, lang, f, stations: floor.data.stations });
+    printReceipt(bill, { branchName: floor.data.branch.name, lang, f, stations: floor.data.stations.map((x) => ({ ...x, name: shownName(x.id) })) });
   };
 
   if (done) {
@@ -201,7 +203,7 @@ function CheckoutInner({ sessionId, onClose }: { sessionId: string; onClose: () 
   }
 
   const s = floor.data?.sessions.find((x) => x.id === sessionId);
-  const stationName = floor.data?.stations.find((x) => x.id === s?.stationId)?.name;
+  const stationName = shownName(s?.stationId);
   const title = [t('checkout.title'), [stationName, s?.label].filter(Boolean).join(' · ')].filter(Boolean).join(' — ');
 
   return (

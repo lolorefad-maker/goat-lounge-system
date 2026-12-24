@@ -25,7 +25,7 @@ import { can, useAuth } from '../../lib/auth';
 import { serverNow } from '../../lib/clock';
 import { useFmt } from '../../lib/format';
 import { rateNow, sessionClock, type StationView } from '../../lib/live';
-import { useProducts, useSessionBill } from '../../lib/queries';
+import { useFloor, useProducts, useSessionBill } from '../../lib/queries';
 import type { Floor, FloorSession, Station } from '../../lib/types';
 import { useCart } from '../cafe/products';
 import { BillWhatsAppButton } from '../checkout/BillWhatsAppButton';
@@ -34,6 +34,7 @@ import { SheetFormatBar, cellFx } from './SheetFormatBar';
 import { useSheetFormat, type SheetCol } from './sheetFormat';
 import { ForgetButton } from './ForgetSession';
 import { NO_NAMES, useSheetNames } from './sheetNames';
+import { useShownName } from './shownName';
 import { MODE_LOOK, SheetRow, type RowActions } from './SheetRow';
 
 /** Column letters row (click a letter to select the column for coloring). */
@@ -926,6 +927,7 @@ function QuickStartCustomModal({
     }
   };
 
+  const shownName = useShownName(useFloor().data);
   const handleQuickStartDirect = async (chosenMode: string) => {
     setBusy(true);
     try {
@@ -943,7 +945,7 @@ function QuickStartCustomModal({
   };
 
   return (
-    <Modal open onOpenChange={(o) => !o && onClose()} title={`تشغيل جهاز: ${station.name}`} size="md">
+    <Modal open onOpenChange={(o) => !o && onClose()} title={`تشغيل جهاز: ${shownName(station.id)}`} size="md">
       <div className="flex flex-col gap-4 font-sans text-xs">
         {/* Mode Selector */}
         <div>

@@ -1,4 +1,4 @@
-import type { BranchSettings, CheckoutTotals, Segment, TimeBill } from '@lounge/core';
+import type { BranchSettings, CheckoutTotals, DeviceKind, Segment, TimeBill } from '@lounge/core';
 
 export interface Station {
   id: string;
@@ -12,8 +12,11 @@ export interface Station {
   maintenance: boolean;
   maintenanceNote: string | null;
   active: boolean;
-  /** Named "VIP" on the floor today: priced as this VIP station (or 'tier:vip'). */
+  /** Priced as this station today, by the name typed on the floor (or 'tier:…'); null = its own prices. */
   priceAs?: string | null;
+  /** Floor only: what it is played as now, and what the settings say it is. */
+  kind?: DeviceKind;
+  own?: { type: string; tier: string; kind: DeviceKind };
 }
 
 export interface FloorSession {

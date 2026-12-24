@@ -9,7 +9,6 @@ import {
   type BillingContext,
   type LiveStatus,
   type TimeBill,
-  isOwnVip,
 } from '@lounge/core';
 import { useMemo, useRef } from 'react';
 import type { Floor, FloorSession, Reservation, Station } from './types';
@@ -45,7 +44,7 @@ export function useBillingContext(floor: Floor | undefined): BillingContext | nu
       const p = pricePackageSchema.safeParse(r);
       return p.success ? [p.data] : [];
     });
-    return { tz, stations: Object.fromEntries(stations.map((s) => [s.id, { id: s.id, type: s.type, tier: s.tier }])), rules, packages, policy };
+    return { tz, stations: Object.fromEntries(stations.map((s) => [s.id, { id: s.id, type: s.own?.type ?? s.type, tier: s.own?.tier ?? s.tier }])), rules, packages, policy };
   }, [rawRules, rawPackages, stations, tz, policy]);
 }
 
@@ -96,11 +95,11 @@ export function rateNow(ctx: BillingContext, station: Station, mode: string, now
   return quoteRate(ctx.rules, pricingStation(ctx, station), mode, now, ctx.tz);
 }
 
-/** VIP today: by its own class or name, unless the name typed on the floor says otherwise (`priceAs`). */
-export const isVip = (s: Station) => isOwnVip(s) !== !!s.priceAs;
+/** Played as VIP now: the name typed on the floor says so. */
+export const isVip = (s: Station) => s.kind === 'vip';
 
 /** The station whose prices apply (see `priceAs`). */
-export const pricingStation = (ctx: BillingContext, s: Station) => pricedAs(ctx.stations, { id: s.id, type: s.type, tier: s.tier }, s.priceAs);
+export const pricingStation = (ctx: BillingContext, s: Station) => pricedAs(ctx.stations, { id: s.id, type: s.own?.type ?? s.type, tier: s.own?.tier ?? s.tier }, s.priceAs);
 
 /** Played / remaining time of a session at `now`: cheap enough for a clock that ticks every second. */
 export function sessionClock(s: FloorSession, now: number) {

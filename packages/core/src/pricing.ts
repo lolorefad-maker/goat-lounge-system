@@ -95,15 +95,36 @@ export const isVipName = (name: string) => /v[\s._-]*i[\s._-]*p/i.test(name) || 
 /** VIP by its own class or its own name. */
 export const isOwnVip = (s: { tier: string; name: string }) => s.tier === 'vip' || isVipName(s.name);
 
-/** What a name typed on the floor makes of a device today: VIP only when it says so; no name = what the device is. */
-export const typedVip = (s: { tier: string; name: string }, typed: string) => (typed.trim() ? isVipName(typed) : isOwnVip(s));
+/** What a device is played (and priced) as. */
+export type DeviceKind = 'regular' | 'vip' | 'vr';
+
+/** "VR", "vr 2", "في ار"… as a word of its own. */
+export const isVrName = (name: string) => /(^|[^a-z])v[\s._-]*r([^a-z]|$)/i.test(name) || /(^|\s)[فڤ][يىی][\s._-]*[اآأ]ر(\s|\d|$)/.test(name);
+
+/** What a device is in the settings. */
+export const ownKind = (s: { type: string; tier: string; name: string }): DeviceKind => (s.type === 'vr' ? 'vr' : isOwnVip(s) ? 'vip' : 'regular');
+
+/** What the name typed on the floor makes of a device today. No row is reserved: without a name it is a regular one. */
+export const typedKind = (typed: string): DeviceKind => (isVrName(typed) ? 'vr' : isVipName(typed) ? 'vip' : 'regular');
+
+/** What a device priced as `priceAs` plays like: its kind, type and modes. */
+export function playsAs<S extends { id: string; type: string; tier: string; name: string; modes: string[] }>(s: S, priceAs: string | null | undefined, all: readonly S[]): { kind: DeviceKind; type: string; modes: string[] } {
+  const own = { kind: ownKind(s), type: s.type, modes: s.modes };
+  if (!priceAs) return own;
+  if (priceAs === PRICE_AS_VIP_TIER || priceAs === PRICE_AS_REGULAR_TIER) {
+    const kind = priceAs === PRICE_AS_VIP_TIER ? 'vip' : 'regular';
+    return s.type === 'vr' ? { kind, type: 'ps5', modes: ['single', 'multi'] } : { ...own, kind };
+  }
+  const like = all.find((x) => x.id === priceAs);
+  return like ? { kind: ownKind(like), type: like.type, modes: like.type === s.type ? s.modes : like.modes } : own;
+}
 
 /** The station a price is looked up for: itself, or the one it is priced as. */
 export function pricedAs(stations: Record<string, StationInfo>, s: StationInfo, priceAs: string | null | undefined): StationInfo {
   if (!priceAs) return s;
   // No id: the station's own price must not win over the VIP tier's.
-  if (priceAs === PRICE_AS_VIP_TIER) return { id: '', type: s.type, tier: 'vip' };
-  if (priceAs === PRICE_AS_REGULAR_TIER) return { id: '', type: s.type, tier: 'regular' };
+  if (priceAs === PRICE_AS_VIP_TIER) return { id: '', type: s.type === 'vr' ? 'ps5' : s.type, tier: 'vip' };
+  if (priceAs === PRICE_AS_REGULAR_TIER) return { id: '', type: s.type === 'vr' ? 'ps5' : s.type, tier: 'regular' };
   return stations[priceAs] ?? s;
 }
 

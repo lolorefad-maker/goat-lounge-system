@@ -2,13 +2,16 @@ import type { TimeBill } from '@lounge/core';
 import { Money, Num, Row } from '../../components/ui/primitives';
 import { useT } from '../../i18n';
 import { useFmt } from '../../lib/format';
+import { useFloor } from '../../lib/queries';
 import type { Station } from '../../lib/types';
+import { useShownName } from '../floor/shownName';
 
 /** Every line of a time charge: which station, which mode, how long, at what rate. No surprises. */
 export function TimeLines({ time, stations }: { time: TimeBill; stations: Station[] }) {
   const { t, tk } = useT();
   const f = useFmt();
-  const name = (id: string) => stations.find((s) => s.id === id)?.name ?? '—';
+  const shownName = useShownName(useFloor().data);
+  const name = (id: string) => shownName(id) || (stations.find((s) => s.id === id)?.name ?? '—');
 
   return (
     <div className="flex flex-col">

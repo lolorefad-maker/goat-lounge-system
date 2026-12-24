@@ -164,6 +164,7 @@ describe('a full evening', () => {
   });
 
   it('transfer to a VIP room and pause/resume', async () => {
+    await api('POST', `/api/stations/${station('VIP-1').id}/name`, { name: 'VIP' }, tokens.cashier);
     const s = (await api('POST', '/api/sessions', { stationId: station('PS-04').id, mode: 'single', kind: 'open' }, tokens.cashier)).json.id;
     advance(30);
     expect((await api('POST', `/api/sessions/${s}/action`, { type: 'transfer', stationId: station('VIP-1').id }, tokens.cashier)).status).toBe(200);
@@ -211,6 +212,7 @@ describe('reservations', () => {
   });
 
   it('check-in turns the deposit into credit on the bill', async () => {
+    await api('POST', `/api/stations/${station('VIP-3').id}/name`, { name: 'VIP' }, tokens.cashier);
     const r = await api(
       'POST',
       '/api/reservations',

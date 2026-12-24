@@ -9,6 +9,8 @@ beforeAll(async () => {
   await h.api('POST', '/api/shifts/open', { openingFloat: 0 }, h.tokens.cashier);
   const floor = await h.floor();
   station = (name) => floor.stations.find((s: Json) => s.name === name);
+  // No row is reserved for VIP: the name typed on it says so.
+  for (const n of ['VIP-1', 'VIP-2', 'VIP-3']) await h.api('POST', `/api/stations/${station(n).id}/name`, { name: n }, h.tokens.cashier);
 }, 60_000);
 
 afterAll(async () => {

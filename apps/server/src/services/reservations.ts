@@ -15,7 +15,7 @@ import type { Actor } from '../lib/auth';
 import { notFound } from '../lib/errors';
 import { newId } from '../lib/ids';
 import { currentDay, getBranch, requireOpenShift, type Branch } from './common';
-import { assertUsable, getStation } from './stations';
+import { getStation, usableAs } from './stations';
 
 export const createReservationInput = z.object({
   stationId: z.uuid(),
@@ -58,7 +58,7 @@ export async function createReservation(ctx: AppContext, actor: Actor, raw: unkn
     const now = ctx.clock.now();
     const branch = await getBranch(tx, actor.branchId);
     const station = await getStation(tx, branch.id, input.stationId);
-    assertUsable(station, input.mode);
+    await usableAs(tx, station, input.mode, await currentDay(tx, branch, now), now);
     if (input.startAt < now - 5 * MINUTE) throw new DomainError('reservation_in_past', 'Reservation time is in the past');
 
     const sameStation = await tx

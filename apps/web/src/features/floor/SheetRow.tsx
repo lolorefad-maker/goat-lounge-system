@@ -1,4 +1,4 @@
-import { offersMode, playModes, typedVip } from '@lounge/core';
+import { offersMode, playModes, type DeviceKind } from '@lounge/core';
 import { clsx } from 'clsx';
 import { Banknote, CircleCheck, Clock, Coffee, Edit2, Gamepad2, Hourglass, Pause, Play, Plus, SlidersHorizontal, Smartphone, Square, Timer, User, Users, UsersRound, type LucideIcon } from 'lucide-react';
 import { memo, useEffect, useRef } from 'react';
@@ -14,6 +14,7 @@ import { isVip, type StationView } from '../../lib/live';
 import type { FloorSession, Station } from '../../lib/types';
 import { cellFx } from './SheetFormatBar';
 import type { ColFormat, SheetCol } from './sheetFormat';
+import { isSlot } from './shownName';
 import { SHEET_NAME_MAX, useSheetNames } from './sheetNames';
 
 /** How each play mode looks in the sheet and in the start window. */
@@ -39,7 +40,7 @@ export interface RowActions {
 
 /**
  * The name the cashier types for a device today. The name decides the price at once: "VIP" the
- * VIP one, any other name the regular one (the server decides it, so every screen and the bill agree).
+ * VIP one, "VR" the VR one, any other name the regular one (the server decides it, so every screen and the bill agree).
  */
 function NameInput({ station, day, canManage }: { station: Station; day: string; canManage: boolean }) {
   const { t } = useT();
@@ -54,11 +55,9 @@ function NameInput({ station, day, canManage }: { station: Station; day: string;
     const name = pending.current;
     pending.current = null;
     if (name === null || !canManage) return;
-    // Only a name that changes VIP to regular, or back, concerns the price.
-    if (typedVip(station, name) === isVip(station)) return;
     try {
-      const r = await post<{ priceAs: string | null }>(`/api/stations/${station.id}/name`, { name: name.trim() });
-      if ((r.priceAs ?? null) !== (station.priceAs ?? null)) toast.success(t(typedVip(station, name) ? 'vipName.on' : 'vipName.off', { name: station.name }));
+      const r = await post<{ kind: DeviceKind }>(`/api/stations/${station.id}/name`, { name: name.trim() });
+      if (r.kind !== station.kind) toast.success(t(`kindNow.${r.kind}`, { name: name.trim() || station.name }));
     } catch (err) {
       toastError(err);
     }
@@ -118,7 +117,7 @@ export const SheetRow = memo(function SheetRow({
   const fx = (col: SheetCol) => cellFx(colFormats[col], selCol === col);
   const nameOf = () => {
     const names = useSheetNames.getState();
-    return (names.day === day && names.names[s.id]?.trim()) || s.name;
+    return (names.day === day && names.names[s.id]?.trim()) || (isSlot(s) ? t('sheetNames.slot', { n: index }) : s.name);
   };
 
   const playCost = v.bill?.total ?? 0;
@@ -157,8 +156,15 @@ export const SheetRow = memo(function SheetRow({
               )}
             </div>
             <div className="truncate ps-1.5 sheet-text-10 text-faint">
-              <span className="font-mono">{s.name}</span>
-              {s.zone ? <span> · {s.zone}</span> : null}
+              {/* A row is not reserved for what the settings call it: played as something else, it is just a number. */}
+              {isSlot(s) || (s.own && s.own.kind !== s.kind) ? (
+                <span>{t('sheetNames.slot', { n: index })}</span>
+              ) : (
+                <>
+                  <span className="font-mono">{s.name}</span>
+                  {s.zone ? <span> · {s.zone}</span> : null}
+                </>
+              )}
               <span className="font-mono"> · {rate}</span>
             </div>
           </div>

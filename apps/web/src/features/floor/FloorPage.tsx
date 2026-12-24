@@ -15,6 +15,7 @@ import { useSlowNow } from '../../lib/clock';
 import { useFmt } from '../../lib/format';
 import { rateNow, sessionBill, isVip, stationViews, useBillingContext, useStableViews, type StationView } from '../../lib/live';
 import { useFloor } from '../../lib/queries';
+import { useShownName } from './shownName';
 import type { FloorSession } from '../../lib/types';
 import { CheckoutDialog } from '../checkout/CheckoutDialog';
 import { QuickDiscountBar, QuickDiscountButton } from './QuickDiscount';
@@ -40,6 +41,7 @@ export function FloorPage() {
   const role = useAuth((s) => s.user?.role);
   const f = useFmt();
   const floor = useFloor();
+  const shownName = useShownName(floor.data);
   const now = useSlowNow(floor.data);
   const ctx = useBillingContext(floor.data);
   const [selected, setSelected] = useState<{ stationId?: string; sessionId?: string } | null>(null);
@@ -109,7 +111,7 @@ export function FloorPage() {
     async (v: StationView) => {
       if (!v.session) return;
       const id = v.session.id;
-      const name = v.station.name;
+      const name = shownName(v.station.id);
       const pausing = v.status !== 'paused';
       try {
         await post(`/api/sessions/${id}/action`, { type: pausing ? 'pause' : 'resume' });
@@ -124,7 +126,7 @@ export function FloorPage() {
         toastError(err);
       }
     },
-    [t],
+    [t, shownName],
   );
 
   const controllers = useMemo(() => floor.data?.controllers ?? [], [floor.data?.controllers]);
@@ -150,12 +152,12 @@ export function FloorPage() {
         });
         const modeLabel = tk('modes', chosenMode);
         const lateNote = startedMinutesAgo && startedMinutesAgo > 0 ? ` (لعبوا ${startedMinutesAgo} د سابقاً)` : '';
-        toast.success(`تم تشغيل ${station.name} (${modeLabel} - ${kind === 'fixed' ? `${minutes} دقيقة` : 'مفتوح'}${lateNote}) ✓`);
+        toast.success(`تم تشغيل ${shownName(station.id)} (${modeLabel} - ${kind === 'fixed' ? `${minutes} دقيقة` : 'مفتوح'}${lateNote}) ✓`);
       } catch (err) {
         toastError(err);
       }
     },
-    [controllers, tk],
+    [controllers, tk, shownName],
   );
 
   const adjustTime = useCallback(
@@ -241,7 +243,7 @@ export function FloorPage() {
                 <UnpaidChip
                   key={s.id}
                   session={s}
-                  stationName={floor.data!.stations.find((x) => x.id === s.stationId)?.name ?? ''}
+                  stationName={shownName(s.stationId)}
                   total={(sessionBill(s, ctx, now)?.total ?? 0) + s.itemsTotal - s.paid}
                   onOpen={() => setSelected({ sessionId: s.id })}
                   onPay={() => setCheckoutId(s.id)}

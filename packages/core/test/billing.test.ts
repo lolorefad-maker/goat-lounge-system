@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isVipName, type PricingRule } from '../src/pricing';
+import { isVipName, typedKind, type PricingRule } from '../src/pricing';
 import { computeTimeBill } from '../src/billing';
 
 import { applyAction, type Segment, type SessionTimeline } from '../src/session';
@@ -109,6 +109,10 @@ describe('open time', () => {
     expect(bill(null)).toBe(1500);
     expect(bill('vip-1')).toBe(8000);
     expect(bill('tier:vip')).toBe(8000);
+  });
+
+  it.each([['VR', 'vr'], ['vr2', 'vr'], ['في ار', 'vr'], ['فى آر 1', 'vr'], ['VIP', 'vip'], ['في اي بي', 'vip'], ['جهاز 3', 'regular'], ['', 'regular'], ['في اربد', 'regular'], ['driver', 'regular']] as const)('the name "%s" makes a %s device', (n, k) => {
+    expect(typedKind(n)).toBe(k);
   });
 
   it.each([['VIP', true], ['vip 2', true], ['V.I.P', true], ['V-I-P', true], ['فى اى بى', true], ['في.اي.بي', true], ['في أي بي ٢', true], ['في اي', false], ['جهاز 11', false], ['في اي بي', true], ['ڤي آي بي 1', true], ['جهاز 3', false], ['', false]])('isVipName(%s)', (n, v) => {

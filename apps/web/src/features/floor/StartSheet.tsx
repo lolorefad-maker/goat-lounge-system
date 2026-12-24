@@ -28,6 +28,7 @@ import { post } from '../../lib/api';
 import { can, useAuth } from '../../lib/auth';
 import { useSlowNow } from '../../lib/clock';
 import { useFmt } from '../../lib/format';
+import { isSlot, useShownName } from './shownName';
 import { isVip, pricingStation, rateNow, type StationView } from '../../lib/live';
 import { useProducts } from '../../lib/queries';
 import type { Floor, Reservation } from '../../lib/types';
@@ -56,6 +57,7 @@ export function StartSheet({
   const { t, tk } = useT();
   const f = useFmt();
   const now = useSlowNow(floor);
+  const shownName = useShownName(floor);
   const role = useAuth((s) => s.user?.role);
   const { station, reservation, holding } = view;
   const [mode, setMode] = useState(reservation && holding && offersMode(station.modes, reservation.mode) ? reservation.mode : (station.modes[0] ?? 'single'));
@@ -142,11 +144,11 @@ export function StartSheet({
       title={
         <>
           <TypeIcon type={station.type} className="size-5 text-muted" />
-          <span className="num">{station.name}</span>
+          <span className="num">{shownName(station.id)}</span>
           {isVip(station) && <VipBadge />}
         </>
       }
-      description={[station.zone, tk('types', station.type), tk('tiers', station.tier)].filter(Boolean).join(' · ')}
+      description={[isSlot(station) ? null : station.zone, tk('types', station.type), tk('tiers', station.tier)].filter(Boolean).join(' · ')}
       headerExtra={<StatusBadge status={view.status} />}
       footer={
         reservedByOther ? (

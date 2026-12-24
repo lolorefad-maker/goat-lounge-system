@@ -1,4 +1,4 @@
-import { DomainError, isHolding, isOwnVip, offersMode, PRICE_AS_REGULAR_TIER, PRICE_AS_VIP_TIER, typedVip } from '@lounge/core';
+import { DomainError, isHolding, offersMode, ownKind, playsAs, PRICE_AS_REGULAR_TIER, PRICE_AS_VIP_TIER, typedKind, type DeviceKind } from '@lounge/core';
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { mutate, type AppContext } from '../context';
@@ -55,34 +55,60 @@ export async function holdingReservation(q: Q, branch: Branch, stationId: string
 
 const squash = (s: string) => s.toLowerCase().replace(/[\s._-]+/g, '');
 
-/** Whose prices a device named `name` gets: the VIP (or regular) device of that name, else the first one, else that tier's own prices. */
-async function pricingLike(q: Q, st: StationRow, vip: boolean, name: string, now: number): Promise<string> {
-  const others = (
-    await q
-      .select()
-      .from(stations)
-      .where(and(eq(stations.branchId, st.branchId), eq(stations.type, st.type), isNull(stations.archivedAt)))
-      .orderBy(asc(stations.sort), asc(stations.name))
-  ).filter((s) => s.id !== st.id && (vip ? isOwnVip(s) : s.tier === 'regular' && !isOwnVip(s)));
+/**
+ * Whose prices a device named `name` gets when it is to play as `kind`: the device of that kind and
+ * name, else the first of that kind, else the class's own prices. Null = the shop has no such price.
+ */
+async function pricingLike(q: Q, st: StationRow, kind: DeviceKind, name: string, now: number): Promise<string | null> {
+  const type = kind === 'vr' ? 'vr' : st.type === 'vr' ? 'ps5' : st.type;
+  const others = (await branchStations(q, st.branchId)).filter(
+    (s) => s.id !== st.id && s.active && s.type === type && ownKind(s) === kind && (kind !== 'regular' || s.tier === 'regular'),
+  );
   const like = others.find((s) => squash(s.name) === squash(name)) ?? others[0];
   if (like) return like.id;
-  const tier = vip ? 'vip' : 'regular';
+  if (kind === 'vr') return null;
   const rules = await q.select().from(pricingRules).where(and(eq(pricingRules.branchId, st.branchId), eq(pricingRules.active, true)));
   const has = rules.some((r) => {
     const m = r.match as { tiers?: string[] | null; endsAt?: number | null };
-    return (r.effect as { kind?: string }).kind === 'rate' && m.tiers?.includes(tier) && (m.endsAt == null || m.endsAt > now);
+    return (r.effect as { kind?: string }).kind === 'rate' && m.tiers?.includes(kind) && (m.endsAt == null || m.endsAt > now);
   });
-  if (!has) throw vip ? new DomainError('no_vip_price', 'No VIP price is set') : new DomainError('no_regular_price', 'No regular price is set');
-  return vip ? PRICE_AS_VIP_TIER : PRICE_AS_REGULAR_TIER;
+  return has ? (kind === 'vip' ? PRICE_AS_VIP_TIER : PRICE_AS_REGULAR_TIER) : null;
+}
+
+const branchStations = (q: Q, branchId: string) =>
+  q
+    .select()
+    .from(stations)
+    .where(and(eq(stations.branchId, branchId), isNull(stations.archivedAt)))
+    .orderBy(asc(stations.sort), asc(stations.name));
+
+/** Whose prices a device has now: by the name typed today, else as a regular device (no row is reserved for VIP or VR). */
+export async function currentPriceAs(q: Q, st: StationRow, day: string, now: number): Promise<string | null> {
+  if (st.priceAsDay === day) return st.priceAs;
+  return ownKind(st) === 'regular' ? null : pricingLike(q, st, 'regular', '', now);
+}
+
+/** The modes a device offers while it is priced as `priceAs`. */
+export async function modesAs(q: Q, st: StationRow, priceAs: string | null): Promise<StationRow> {
+  return priceAs ? { ...st, modes: playsAs(st, priceAs, await branchStations(q, st.branchId)).modes } : st;
+}
+
+/** Checks that `mode` can start on the device now; returns whose prices it gets. With nothing typed, a mode only the device itself has (VR) brings its own prices. */
+export async function usableAs(q: Q, st: StationRow, mode: string, day: string, now: number): Promise<string | null> {
+  const priceAs = await currentPriceAs(q, st, day, now);
+  const as = await modesAs(q, st, priceAs);
+  const own = st.priceAsDay !== day && !offersMode(as.modes, mode) && offersMode(st.modes, mode);
+  assertUsable(own ? st : as, mode);
+  return own ? null : priceAs;
 }
 
 export const stationNameInput = z.object({ name: z.string().trim().max(80) });
 
 /**
- * The name typed for a device on the floor sheet. The name decides the price — also for the
- * time already played by whoever is on it: "VIP" gives the VIP price, any other name the regular one
- * (even on a device whose class is VIP), and no name the device's own. It lasts until the day ends,
- * like the names themselves.
+ * The name typed for a device on the floor sheet. The name decides what the device is and what it
+ * costs — also for the time already played by whoever is on it: "VIP" a VIP one, "VR" a VR one, any
+ * other name (or none) a regular one, whatever the settings say. It lasts until the day ends, like
+ * the names themselves.
  */
 export async function nameStation(ctx: AppContext, actor: Actor, id: string, raw: unknown) {
   const { name } = stationNameInput.parse(raw);
@@ -91,17 +117,26 @@ export async function nameStation(ctx: AppContext, actor: Actor, id: string, raw
     const branch = await getBranch(tx, actor.branchId);
     const st = await getStation(tx, branch.id, id);
     const day = await currentDay(tx, branch, now);
-    const before = st.priceAsDay === day ? st.priceAs : null;
-    // The device's own prices already fit when the name says what it is anyway.
-    const vip = typedVip(st, name);
-    const priceAs = vip === isOwnVip(st) ? null : await pricingLike(tx, st, vip, name, now);
-    await tx.update(stations).set({ priceAs, priceAsDay: priceAs ? day : null, updatedAt: new Date(now) }).where(eq(stations.id, id));
+    const before = await currentPriceAs(tx, st, day, now);
+    const kind = typedKind(name);
+    const priceAs = kind === ownKind(st) ? null : await pricingLike(tx, st, kind, name, now);
+    if (!priceAs && kind !== ownKind(st) && kind !== 'regular') throw new DomainError(kind === 'vr' ? 'no_vr_price' : 'no_vip_price', `No ${kind} price is set`);
+    await tx.update(stations).set({ priceAs, priceAsDay: day, updatedAt: new Date(now) }).where(eq(stations.id, id));
+
     const [running] = await tx.select({ id: sessions.id }).from(sessions).where(and(eq(sessions.stationId, id), eq(sessions.status, 'running')));
-    if (running) await tx.update(segments).set({ priceAs }).where(and(eq(segments.sessionId, running.id), eq(segments.stationId, id)));
-    if (before !== priceAs) await record({ type: 'station.price_as', entity: 'station', entityId: id, payload: { name, priceAs, sessionId: running?.id ?? null } });
-    return { id, priceAs };
+    let repriced = false;
+    if (running) {
+      const { modes } = await modesAs(tx, st, priceAs);
+      const segs = await tx.select().from(segments).where(and(eq(segments.sessionId, running.id), eq(segments.stationId, id)));
+      for (const g of segs) {
+        // 2 Hands does not exist on a VR device, nor the other way round.
+        const mode = offersMode(modes, g.mode) ? g.mode : modes[0]!;
+        if (g.priceAs === priceAs && g.mode === mode) continue;
+        repriced = true;
+        await tx.update(segments).set({ priceAs, mode }).where(eq(segments.id, g.id));
+      }
+    }
+    if (repriced || before !== priceAs) await record({ type: 'station.price_as', entity: 'station', entityId: id, payload: { name, kind, priceAs, sessionId: running?.id ?? null } });
+    return { id, priceAs, kind: priceAs || kind === ownKind(st) ? kind : ownKind(st) };
   });
 }
-
-/** The typed pricing a station has right now (typed today), for a session starting on it. */
-export const activePriceAs = (st: StationRow, day: string) => (st.priceAsDay === day ? st.priceAs : null);
