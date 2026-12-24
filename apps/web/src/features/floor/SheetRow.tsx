@@ -1,4 +1,4 @@
-import { isVipName, offersMode, playModes } from '@lounge/core';
+import { offersMode, playModes, typedVip } from '@lounge/core';
 import { clsx } from 'clsx';
 import { Banknote, CircleCheck, Clock, Coffee, Edit2, Gamepad2, Hourglass, Pause, Play, Plus, SlidersHorizontal, Smartphone, Square, Timer, User, Users, UsersRound, type LucideIcon } from 'lucide-react';
 import { memo, useEffect, useRef } from 'react';
@@ -38,8 +38,8 @@ export interface RowActions {
 }
 
 /**
- * The name the cashier types for a device today. Typing "VIP" gives the device the VIP price at
- * once (the server decides it, so every screen and the bill agree); taking it off gives it back.
+ * The name the cashier types for a device today. The name decides the price at once: "VIP" the
+ * VIP one, any other name the regular one (the server decides it, so every screen and the bill agree).
  */
 function NameInput({ station, day, canManage }: { station: Station; day: string; canManage: boolean }) {
   const { t } = useT();
@@ -54,13 +54,11 @@ function NameInput({ station, day, canManage }: { station: Station; day: string;
     const name = pending.current;
     pending.current = null;
     if (name === null || !canManage) return;
-    const vip = isVipName(name);
-    // Only the word VIP (typed or taken off) concerns the price.
-    if (!vip && !station.priceAs) return;
-    if (vip && (station.tier === 'vip' || isVipName(station.name))) return;
+    // Only a name that changes VIP to regular, or back, concerns the price.
+    if (typedVip(station, name) === isVip(station)) return;
     try {
       const r = await post<{ priceAs: string | null }>(`/api/stations/${station.id}/name`, { name: name.trim() });
-      if ((r.priceAs ?? null) !== (station.priceAs ?? null)) toast.success(t(r.priceAs ? 'vipName.on' : 'vipName.off', { name: station.name }));
+      if ((r.priceAs ?? null) !== (station.priceAs ?? null)) toast.success(t(typedVip(station, name) ? 'vipName.on' : 'vipName.off', { name: station.name }));
     } catch (err) {
       toastError(err);
     }

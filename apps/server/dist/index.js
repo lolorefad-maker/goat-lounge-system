@@ -137,10 +137,14 @@ var pricePackageSchema = z.object({
 });
 var THREE_HANDS = "triple";
 var PRICE_AS_VIP_TIER = "tier:vip";
+var PRICE_AS_REGULAR_TIER = "tier:regular";
 var isVipName = (name) => /v\s*\.?\s*i\s*\.?\s*p/i.test(name) || /[فڤ]ي\s*[اآأإ]ي\s*[بپ]ي/.test(name);
+var isOwnVip = (s) => s.tier === "vip" || isVipName(s.name);
+var typedVip = (s, typed) => typed.trim() ? isVipName(typed) : isOwnVip(s);
 function pricedAs(stations2, s, priceAs) {
   if (!priceAs) return s;
   if (priceAs === PRICE_AS_VIP_TIER) return { id: "", type: s.type, tier: "vip" };
+  if (priceAs === PRICE_AS_REGULAR_TIER) return { id: "", type: s.type, tier: "regular" };
   return stations2[priceAs] ?? s;
 }
 function playModes(modes) {
@@ -1653,17 +1657,18 @@ async function holdingReservation(q, branch, stationId, now) {
   ) ?? null;
 }
 var squash = (s) => s.toLowerCase().replace(/[\s._-]+/g, "");
-async function vipPricing(q, st, name, now) {
-  const others = (await q.select().from(stations).where(and5(eq5(stations.branchId, st.branchId), eq5(stations.type, st.type), isNull2(stations.archivedAt))).orderBy(asc4(stations.sort), asc4(stations.name))).filter((s) => s.id !== st.id && (s.tier === "vip" || isVipName(s.name)));
-  const vip = others.find((s) => squash(s.name) === squash(name)) ?? others[0];
-  if (vip) return vip.id;
+async function pricingLike(q, st, vip, name, now) {
+  const others = (await q.select().from(stations).where(and5(eq5(stations.branchId, st.branchId), eq5(stations.type, st.type), isNull2(stations.archivedAt))).orderBy(asc4(stations.sort), asc4(stations.name))).filter((s) => s.id !== st.id && (vip ? isOwnVip(s) : s.tier === "regular" && !isOwnVip(s)));
+  const like3 = others.find((s) => squash(s.name) === squash(name)) ?? others[0];
+  if (like3) return like3.id;
+  const tier = vip ? "vip" : "regular";
   const rules = await q.select().from(pricingRules).where(and5(eq5(pricingRules.branchId, st.branchId), eq5(pricingRules.active, true)));
   const has = rules.some((r) => {
     const m = r.match;
-    return r.effect.kind === "rate" && m.tiers?.includes("vip") && (m.endsAt == null || m.endsAt > now);
+    return r.effect.kind === "rate" && m.tiers?.includes(tier) && (m.endsAt == null || m.endsAt > now);
   });
-  if (!has) throw new DomainError("no_vip_price", "No VIP price is set");
-  return PRICE_AS_VIP_TIER;
+  if (!has) throw vip ? new DomainError("no_vip_price", "No VIP price is set") : new DomainError("no_regular_price", "No regular price is set");
+  return vip ? PRICE_AS_VIP_TIER : PRICE_AS_REGULAR_TIER;
 }
 var stationNameInput = z5.object({ name: z5.string().trim().max(80) });
 async function nameStation(ctx2, actor, id, raw) {
@@ -1674,7 +1679,8 @@ async function nameStation(ctx2, actor, id, raw) {
     const st = await getStation(tx, branch.id, id);
     const day = await currentDay(tx, branch, now);
     const before = st.priceAsDay === day ? st.priceAs : null;
-    const priceAs = isVipName(name) && st.tier !== "vip" && !isVipName(st.name) ? await vipPricing(tx, st, name, now) : null;
+    const vip = typedVip(st, name);
+    const priceAs = vip === isOwnVip(st) ? null : await pricingLike(tx, st, vip, name, now);
     await tx.update(stations).set({ priceAs, priceAsDay: priceAs ? day : null, updatedAt: new Date(now) }).where(eq5(stations.id, id));
     const [running] = await tx.select({ id: sessions.id }).from(sessions).where(and5(eq5(sessions.stationId, id), eq5(sessions.status, "running")));
     if (running) await tx.update(segments).set({ priceAs }).where(and5(eq5(segments.sessionId, running.id), eq5(segments.stationId, id)));
@@ -3342,7 +3348,8 @@ async function saveStation(ctx2, actor, id, raw) {
         const [busy] = await tx.select({ id: sessions.id }).from(sessions).where(and13(eq13(sessions.stationId, id), eq13(sessions.status, "running")));
         if (busy) throw new DomainError("station_busy", "End the running session first");
       }
-      await tx.update(stations).set({ ...input, updatedAt: now }).where(eq13(stations.id, id));
+      const changed = isOwnVip(cur) !== isOwnVip({ tier: input.tier ?? cur.tier, name: input.name ?? cur.name });
+      await tx.update(stations).set({ ...input, ...changed ? { priceAs: null, priceAsDay: null } : {}, updatedAt: now }).where(eq13(stations.id, id));
       await record({ type: "station.updated", entity: "station", entityId: id, payload: input });
       return { id };
     }

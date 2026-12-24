@@ -86,15 +86,24 @@ export const THREE_HANDS = 'triple';
 
 /** `priceAs` value: no VIP device exists, so the prices of the VIP tier itself apply. */
 export const PRICE_AS_VIP_TIER = 'tier:vip';
+/** `priceAs` value: no regular device exists, so the prices of the regular tier itself apply. */
+export const PRICE_AS_REGULAR_TIER = 'tier:regular';
 
 /** "VIP", "vip 2", "في اي بي", "ڤي آي بي"… */
 export const isVipName = (name: string) => /v\s*\.?\s*i\s*\.?\s*p/i.test(name) || /[فڤ]ي\s*[اآأإ]ي\s*[بپ]ي/.test(name);
 
-/** The station a price is looked up for: itself, or the VIP one it is priced as. */
+/** VIP by its own class or its own name. */
+export const isOwnVip = (s: { tier: string; name: string }) => s.tier === 'vip' || isVipName(s.name);
+
+/** What a name typed on the floor makes of a device today: VIP only when it says so; no name = what the device is. */
+export const typedVip = (s: { tier: string; name: string }, typed: string) => (typed.trim() ? isVipName(typed) : isOwnVip(s));
+
+/** The station a price is looked up for: itself, or the one it is priced as. */
 export function pricedAs(stations: Record<string, StationInfo>, s: StationInfo, priceAs: string | null | undefined): StationInfo {
   if (!priceAs) return s;
   // No id: the station's own price must not win over the VIP tier's.
   if (priceAs === PRICE_AS_VIP_TIER) return { id: '', type: s.type, tier: 'vip' };
+  if (priceAs === PRICE_AS_REGULAR_TIER) return { id: '', type: s.type, tier: 'regular' };
   return stations[priceAs] ?? s;
 }
 

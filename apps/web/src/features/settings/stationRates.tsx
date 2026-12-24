@@ -1,4 +1,4 @@
-import { isVipName, parseMoney, quoteRate, type PricingRule } from '@lounge/core';
+import { isOwnVip, parseMoney, quoteRate, type PricingRule } from '@lounge/core';
 import { Field, Input } from '../../components/ui/primitives';
 import { useT } from '../../i18n';
 import { api } from '../../lib/api';
@@ -69,12 +69,13 @@ export async function savePrices(station: { id: string; name: string }, form: Pr
   }
 }
 
-/** The shop's VIP prices (its first VIP device, else the VIP class), for a device being made VIP. */
-export function vipPrices(data: SettingsBundle, station: Who, tz: string): StationRates | null {
-  const vip = data.stations.find((s) => s.id !== station.id && s.type === station.type && (s.tier === 'vip' || isVipName(s.name)));
-  if (vip) return stationRates(data.rules, vip, tz);
-  const has = data.rules.some((r) => r.active && (r.match as { tiers?: string[] | null }).tiers?.includes('vip'));
-  return has ? stationRates(data.rules, { id: '', type: station.type, tier: 'vip' }, tz) : null;
+/** The shop's prices of a class (its first such device, else the class itself), for a device moving to it. */
+export function classPrices(data: SettingsBundle, station: Who & { tier: 'vip' | 'regular' }, tz: string): StationRates | null {
+  const { tier } = station;
+  const like = data.stations.find((s) => s.id !== station.id && s.type === station.type && (tier === 'vip' ? isOwnVip(s) : s.tier === tier && !isOwnVip(s)));
+  if (like) return stationRates(data.rules, like, tz);
+  const has = data.rules.some((r) => r.active && (r.match as { tiers?: string[] | null }).tiers?.includes(tier));
+  return has ? stationRates(data.rules, { id: '', type: station.type, tier }, tz) : null;
 }
 
 export function PriceFields({ idPrefix, form, onChange }: { idPrefix: string; form: PriceForm; onChange: (prices: PriceForm['prices']) => void }) {

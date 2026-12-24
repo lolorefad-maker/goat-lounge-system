@@ -66,7 +66,7 @@ export const en: Dict = {
   },
   sheetNames: {
     placeholder: 'Type the device name…', label: 'Sheet name of the device ({name})',
-    hint: 'The cashier types the device name here and can change it. Type VIP to give it the VIP price. The column starts empty each new day (shift).',
+    hint: 'The cashier types the device name here and can change it. Type VIP to give it the VIP price; any other name gives the regular price. The column starts empty each new day (shift).',
   },
   sheetPay: {
     header: 'Payment type', cash: 'Cash', cliq: 'CliQ', payCash: 'Pay cash and close the bill', payCliq: 'Pay by CliQ and close the bill',
@@ -80,7 +80,7 @@ export const en: Dict = {
     button: 'Forget', title: 'Forget the account of {name}?', body: 'The device is freed and nothing is charged; what was ordered on it goes back to the stock. This cannot be undone.',
     reason: 'Reason (optional)', noReason: 'Forgotten: not paid', confirm: 'Yes, forget it', done: 'Account forgotten; the device is free',
   },
-  vipName: { on: '{name}: VIP price now applies', off: '{name}: back to its own price' },
+  vipName: { on: '{name}: VIP price now applies', off: '{name}: regular price now applies' },
   pointsLink: { checkedIn: '⭐ Points customer {phone} checked in on {station}' },
   billWa: {
     send: 'Send the bill on WhatsApp', preparing: 'Preparing the bill…', title: '🧾 {shop} bill #{n}', device: '🎮 {name}',
@@ -337,6 +337,7 @@ export const en: Dict = {
     decimals_locked: 'Currency decimals cannot change once payments exist — it would change every amount',
     invalid_timezone: 'Unknown time zone — pick one from the list',
     pay_or_cancel: 'A device cannot be ended without paying: take the payment or forget it',
+    no_regular_price: 'No regular price is set. Set the price of a regular station in Settings first.',
     no_vip_price: 'No VIP price is set. Set the price of a VIP station in Settings first.',
     session_has_charges: 'Money was already taken on this device: finish it from the checkout', session_not_running: 'Session is not running',
     session_closed: 'Session is closed', discount_reason_required: 'Give a reason for the discount',

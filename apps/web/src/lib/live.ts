@@ -9,6 +9,7 @@ import {
   type BillingContext,
   type LiveStatus,
   type TimeBill,
+  isOwnVip,
 } from '@lounge/core';
 import { useMemo, useRef } from 'react';
 import type { Floor, FloorSession, Reservation, Station } from './types';
@@ -95,8 +96,8 @@ export function rateNow(ctx: BillingContext, station: Station, mode: string, now
   return quoteRate(ctx.rules, pricingStation(ctx, station), mode, now, ctx.tz);
 }
 
-/** VIP by its own class, or because the cashier named it VIP today. */
-export const isVip = (s: Station) => s.tier === 'vip' || !!s.priceAs;
+/** VIP today: by its own class or name, unless the name typed on the floor says otherwise (`priceAs`). */
+export const isVip = (s: Station) => isOwnVip(s) !== !!s.priceAs;
 
 /** The station whose prices apply (see `priceAs`). */
 export const pricingStation = (ctx: BillingContext, s: Station) => pricedAs(ctx.stations, { id: s.id, type: s.type, tier: s.tier }, s.priceAs);

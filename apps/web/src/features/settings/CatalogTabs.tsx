@@ -15,7 +15,7 @@ import { useFmt } from '../../lib/format';
 import type { SettingsBundle } from '../../lib/queries';
 import type { Product, Station } from '../../lib/types';
 import { StockPill } from '../cafe/products';
-import { priceForm, PriceFields, RateChips, savePrices, stationRates, vipPrices, type PriceForm } from './stationRates';
+import { priceForm, PriceFields, RateChips, savePrices, stationRates, classPrices, type PriceForm } from './stationRates';
 import { autoFocusField } from '../../lib/viewport';
 
 export function ChipGroup({ options, value, onChange }: { options: { value: string; label: string }[]; value: string[]; onChange: (v: string[]) => void }) {
@@ -65,15 +65,18 @@ export function StationsTab({ data }: { data: SettingsBundle }) {
     id: string | null;
     form: StationForm;
     price: PriceForm;
+    /** The prices left behind when the class changed, for changing back. */
+    parked?: Partial<Record<string, PriceForm['prices']>>;
   } | null>(null);
   const { busy, run } = useAction();
   const zones = [...new Set(data.stations.map((s) => s.zone).filter(Boolean))];
 
   const tz = data.branch.timezone;
-  /** Becoming VIP (by name or by class) brings the shop's VIP prices with it. */
-  const toVip = (e: NonNullable<typeof editing>, form: StationForm): typeof editing => {
-    const rates = vipPrices(data, { id: e.id ?? '', type: form.type, tier: 'vip' }, tz);
-    return { ...e, form: { ...form, tier: 'vip' }, price: rates ? { ...e.price, prices: priceForm(rates, f).prices } : e.price };
+  /** Becoming VIP or regular (by name or by class) brings the shop's prices of that class with it. */
+  const toTier = (e: NonNullable<typeof editing>, form: StationForm, tier: 'vip' | 'regular'): typeof editing => {
+    const rates = classPrices(data, { id: e.id ?? '', type: form.type, tier }, tz);
+    const prices = e.parked?.[tier] ?? (rates ? priceForm(rates, f).prices : e.price.prices);
+    return { ...e, form: { ...form, tier }, price: { ...e.price, prices }, parked: { ...e.parked, [e.form.tier]: e.price.prices } };
   };
 
   const save = async () => {
@@ -220,8 +223,12 @@ export function StationsTab({ data }: { data: SettingsBundle }) {
             <Field label={t('settings.station.name')} htmlFor="s-name">
               <Input id="s-name" dir="ltr" className="num" value={editing.form.name} onChange={(e) => {
                 const form = { ...editing.form, name: e.target.value };
-                // Typed "VIP": the class and the prices follow.
-                setEditing(isVipName(form.name) && !isVipName(editing.form.name) && form.tier !== 'vip' ? toVip(editing, form) : { ...editing, form });
+                // The word VIP typed or taken off: the class and the prices follow.
+                const vip = isVipName(form.name);
+                const crossed = vip !== isVipName(editing.form.name);
+                if (crossed && vip && form.tier !== 'vip') setEditing(toTier(editing, form, 'vip'));
+                else if (crossed && !vip && form.tier === 'vip') setEditing(toTier(editing, form, 'regular'));
+                else setEditing({ ...editing, form });
               }} />
             </Field>
             <Field label={t('settings.station.zone')} htmlFor="s-zone">
@@ -247,7 +254,7 @@ export function StationsTab({ data }: { data: SettingsBundle }) {
               </Select>
             </Field>
             <Field label={t('settings.station.tier')} htmlFor="s-tier">
-              <Select id="s-tier" value={editing.form.tier} onChange={(e) => setEditing(e.target.value === 'vip' ? toVip(editing, editing.form) : { ...editing, form: { ...editing.form, tier: e.target.value } })}>
+              <Select id="s-tier" value={editing.form.tier} onChange={(e) => setEditing(e.target.value === 'vip' || (e.target.value === 'regular' && editing.form.tier === 'vip') ? toTier(editing, editing.form, e.target.value as 'vip' | 'regular') : { ...editing, form: { ...editing.form, tier: e.target.value } })}>
                 <option value="regular">{tk('tiers', 'regular')}</option>
                 <option value="vip">VIP</option>
                 <option value="big">{tk('tiers', 'big')}</option>

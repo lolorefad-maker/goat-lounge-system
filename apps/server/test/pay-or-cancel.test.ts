@@ -95,6 +95,31 @@ describe('VIP typed on the floor', () => {
     await h.api('POST', `/api/sessions/${s}/void`, { reason: 'تنظيف' }, h.tokens.manager);
   });
 
+  it('any other name on a VIP device gives the regular price; VIP or no name gives its own back', async () => {
+    const s = (await start('VIP-3')).json.id;
+    h.advance(60);
+    expect((await bill(s)).time.total).toBe(4000);
+    expect((await name('VIP-3', 'جهاز 13')).json.priceAs).toBe(station('PS-01').id);
+    expect((await bill(s)).time.total).toBe(2000);
+    expect((await name('VIP-3', 'VIP 13')).json.priceAs).toBeNull();
+    expect((await bill(s)).time.total).toBe(4000);
+    await name('VIP-3', 'جهاز 13');
+    expect((await name('VIP-3', '')).json.priceAs).toBeNull();
+    expect((await bill(s)).time.total).toBe(4000);
+    await h.api('POST', `/api/sessions/${s}/void`, { reason: 'تنظيف' }, h.tokens.manager);
+  });
+
+  it('a new device is regular, and changing the class in the settings drops the typed name', async () => {
+    const body = { name: 'جهاز 17', type: 'ps5', tier: 'regular', zone: 'الصالة', modes: ['single', 'multi'], sort: 16 };
+    const id = (await h.api('POST', '/api/settings/stations', body, h.tokens.owner)).json.id;
+    const now = async () => (await h.floor()).stations.find((x: Json) => x.id === id);
+    expect(await now()).toMatchObject({ tier: 'regular', priceAs: null });
+    await h.api('POST', `/api/stations/${id}/name`, { name: 'VIP' }, h.tokens.cashier);
+    expect((await now()).priceAs).not.toBeNull();
+    await h.api('PATCH', `/api/settings/stations/${id}`, { ...body, tier: 'vip' }, h.tokens.owner);
+    expect(await now()).toMatchObject({ tier: 'vip', priceAs: null });
+  });
+
   it('ends with the day, but not for whoever is still playing', async () => {
     const s = (await start('PS-06')).json.id;
     h.advance(60);

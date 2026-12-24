@@ -7,6 +7,7 @@ import {
   parseBranchSettings,
   ruleEffectSchema,
   ruleMatchSchema,
+  isOwnVip,
 } from '@lounge/core';
 import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -146,7 +147,9 @@ export async function saveStation(ctx: AppContext, actor: Actor, id: string | nu
         const [busy] = await tx.select({ id: sessions.id }).from(sessions).where(and(eq(sessions.stationId, id), eq(sessions.status, 'running')));
         if (busy) throw new DomainError('station_busy', 'End the running session first');
       }
-      await tx.update(stations).set({ ...input, updatedAt: now }).where(eq(stations.id, id));
+      // A new class or name: what was typed on the floor today was about the old one.
+      const changed = isOwnVip(cur) !== isOwnVip({ tier: input.tier ?? cur.tier, name: input.name ?? cur.name });
+      await tx.update(stations).set({ ...input, ...(changed ? { priceAs: null, priceAsDay: null } : {}), updatedAt: now }).where(eq(stations.id, id));
       await record({ type: 'station.updated', entity: 'station', entityId: id, payload: input });
       return { id };
     }
