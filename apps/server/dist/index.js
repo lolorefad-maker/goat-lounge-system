@@ -658,6 +658,24 @@ function earnsReward(playedMs, afterMinutes) {
   return playedMs > afterMinutes * 6e4;
 }
 
+// ../../packages/core/src/productImage.ts
+var PRODUCT_IMAGES = [
+  "juices",
+  "barbican",
+  "boom",
+  "water",
+  "chips-quarter",
+  "chips-half",
+  "chocolate-15",
+  "chocolate-quarter",
+  "zolfa",
+  "baladna",
+  "nescafe",
+  "coffee-amid",
+  "taleen",
+  "argileh"
+];
+
 // src/app.ts
 import { and as and21, desc as desc5, eq as eq21, inArray as inArray15, isNull as isNull10, or as or4, sql as sql8 } from "drizzle-orm";
 import Fastify from "fastify";
@@ -875,6 +893,8 @@ var products = pgTable("products", {
   lowStockAt: integer("low_stock_at").notNull().default(0),
   /** Pieces per carton, remembered from the last delivery so the next one is prefilled. */
   packSize: integer("pack_size"),
+  /** Photo picked by hand (a PRODUCT_IMAGES key), '' for none; null: chosen by name and price. */
+  image: text("image"),
   active: boolean("active").notNull().default(true),
   sort: integer("sort").notNull().default(0),
   /** "Deleted" by the owner: gone from every list; sold items keep their own name and price. */
@@ -3576,6 +3596,7 @@ var productInput = z12.object({
   lowStockAt: z12.number().int().min(0).default(0),
   active: z12.boolean().default(true),
   sort: z12.number().int().default(0),
+  image: z12.enum([...PRODUCT_IMAGES, ""]).nullable().optional(),
   /**
    * Pieces on the shelf: the opening count of a new product, or a recount when editing. Never a
    * default (a partial update must not reset the stock); every change is a stock movement.
@@ -4122,6 +4143,7 @@ var setupFileSchema = z14.object({
       trackStock: z14.boolean(),
       lowStockAt: z14.number().int().min(0),
       packSize: z14.number().int().min(1).nullish(),
+      image: z14.string().max(40).nullish(),
       active: z14.boolean(),
       sort: z14.number().int()
     })
@@ -4157,7 +4179,7 @@ async function exportSetup(q, actor, now) {
     stations: st.sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name)).map((s) => ({ name: s.name, type: s.type, tier: s.tier, zone: s.zone, modes: s.modes, sort: s.sort, maintenance: s.maintenance, maintenanceNote: s.maintenanceNote, active: s.active })),
     rules: rules.map((r) => ({ name: r.name, priority: r.priority, active: r.active, effect: r.effect, ...split(r.match) })),
     packages: pkgs.map((p) => ({ name: p.name, minutes: p.minutes, price: p.price, active: p.active, ...split(p.match) })),
-    products: prods.map((p) => ({ name: p.name, category: p.category, price: p.price, trackStock: p.trackStock, lowStockAt: p.lowStockAt, packSize: p.packSize, active: p.active, sort: p.sort })),
+    products: prods.map((p) => ({ name: p.name, category: p.category, price: p.price, trackStock: p.trackStock, lowStockAt: p.lowStockAt, packSize: p.packSize, image: p.image, active: p.active, sort: p.sort })),
     controllers: ctrls.sort((a, b) => a.number - b.number).map((c) => ({ number: c.number, note: c.note, active: c.active }))
   };
 }

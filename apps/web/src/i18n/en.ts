@@ -225,7 +225,7 @@ export const en: Dict = {
     },
     pkg: { add: 'Add package', name: 'Package name', minutes: 'Duration (minutes)', price: 'Price' },
     product: {
-      add: 'Add product', name: 'Name', category: 'Category', price: 'Price', trackStock: 'Count pieces (track stock)',
+      add: 'Add product', photo: 'Photo', photoAuto: 'Automatic', photoNone: 'None', name: 'Name', category: 'Category', price: 'Price', trackStock: 'Count pieces (track stock)',
       trackStockHint: 'Every piece taken on a station lowers the count by itself. Turn off for things made to order, like coffee.',
       stock: 'Stock', stockNow: 'Pieces in stock', stockNowHint: 'Now {n} — change it if you counted the shelf',
       stockNewHint: 'Type how many you have now (e.g. 24)', categoryHint: 'e.g. Cold drinks, Snacks',

@@ -1,6 +1,6 @@
 import { controllerState } from '@lounge/core';
 import { clsx } from 'clsx';
-import { AlarmClock, BatteryCharging, CalendarPlus, CircleCheck, Gamepad, Gamepad2, Hourglass, LayoutGrid, Wallet } from 'lucide-react';
+import { AlarmClock, BatteryCharging, CalendarPlus, CircleCheck, Coffee, Gamepad, Gamepad2, Hourglass, LayoutGrid, Wallet } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { TypeIcon } from '../../components/station/status';
@@ -286,6 +286,14 @@ export function FloorPage() {
               <CalendarPlus className="size-4" />
               {t('floor.book')}
             </button>
+          )}
+          {can.checkout(role) && (
+            <Link
+              to="/cafe"
+              className="flex h-9 shrink-0 items-center gap-2 rounded-full border border-line bg-surface-1 px-3.5 text-sm font-medium text-muted shadow-[var(--shadow-card)] hover:text-fg"
+            >
+              <Coffee className="size-4" /> {t('nav.cafe')}
+            </Link>
           )}
           <Link
             to="/controllers"

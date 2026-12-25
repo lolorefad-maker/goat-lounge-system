@@ -156,6 +156,8 @@ export interface Product {
   stockQty: number;
   lowStockAt: number;
   packSize: number | null;
+  /** Photo picked by hand; '' none, null = by name and price (core `productImage`). */
+  image?: string | null;
   active: boolean;
   sort: number;
 }

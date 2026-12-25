@@ -1,4 +1,4 @@
-import { isVipName, parseMoney } from '@lounge/core';
+import { guessProductImage, isVipName, parseMoney, PRODUCT_IMAGES } from '@lounge/core';
 import { clsx } from 'clsx';
 import { ArrowDown, ArrowUp, Pencil, Plus, UserRound } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -14,6 +14,7 @@ import { useAuth } from '../../lib/auth';
 import { useFmt } from '../../lib/format';
 import type { SettingsBundle } from '../../lib/queries';
 import type { Product, Station } from '../../lib/types';
+import { photoUrl, ProductPhoto } from '../cafe/ProductPhoto';
 import { StockPill } from '../cafe/products';
 import { priceForm, PriceFields, RateChips, savePrices, stationRates, classPrices, type PriceForm } from './stationRates';
 import { autoFocusField } from '../../lib/viewport';
@@ -304,6 +305,7 @@ type ProductForm = {
   lowStockAt: string;
   active: boolean;
   sort: number;
+  image: string | null;
 };
 
 /**
@@ -326,12 +328,14 @@ export function ProductModal({ product, categories, onClose }: { product: Produc
           lowStockAt: product.lowStockAt ? String(product.lowStockAt) : '',
           active: product.active,
           sort: product.sort,
+          image: product.image ?? null,
         }
-      : { name: '', category: categories[0] ?? '', price: '', trackStock: true, stock: '', lowStockAt: '5', active: true, sort: 0 },
+      : { name: '', category: categories[0] ?? '', price: '', trackStock: true, stock: '', lowStockAt: '5', active: true, sort: 0, image: null },
   );
   const set = (patch: Partial<ProductForm>) => setForm((cur) => ({ ...cur, ...patch }));
   const price = parseMoney(form.price || '', f.decimals);
   const stock = form.stock === '' ? null : Number(form.stock);
+  const guessed = guessProductImage({ name: form.name, category: form.category, price: price ?? 0 });
   const valid = !!form.name.trim() && !!form.category.trim() && price != null && price >= 0;
 
   const save = async () => {
@@ -344,6 +348,7 @@ export function ProductModal({ product, categories, onClose }: { product: Produc
       lowStockAt: form.trackStock ? Number(form.lowStockAt || 0) : 0,
       active: form.active,
       sort: form.sort,
+      image: form.image,
       ...(form.trackStock && stock != null ? { stockQty: stock } : {}),
     };
     const ok = await run(() => (product ? api('PATCH', `/api/settings/products/${product.id}`, body) : api('POST', '/api/settings/products', body)), {
@@ -415,6 +420,31 @@ export function ProductModal({ product, categories, onClose }: { product: Produc
             <Input id="p-low" inputMode="numeric" className="num" value={form.lowStockAt} onChange={(e) => set({ lowStockAt: e.target.value.replace(/\D/g, '').slice(0, 5) })} />
           </Field>
         )}
+        <div className="sm:col-span-2">
+          <div className="mb-1.5 text-sm font-medium text-muted">{t('settings.product.photo')}</div>
+          <div className="grid grid-cols-5 gap-2 sm:grid-cols-8">
+            {[null, '', ...PRODUCT_IMAGES].map((key) => {
+              const shown = key ?? guessed;
+              return (
+                <button
+                  key={key ?? 'auto'}
+                  type="button"
+                  aria-pressed={form.image === key}
+                  aria-label={key ?? t('settings.product.photoAuto')}
+                  onClick={() => set({ image: key })}
+                  className={clsx(
+                    'relative grid aspect-square place-items-center overflow-hidden rounded-control border-2 text-center text-xs text-muted',
+                    form.image === key ? 'border-accent' : 'border-line hover:border-line-strong',
+                  )}
+                >
+                  {shown && <img src={photoUrl(shown)} alt="" className="size-full object-cover" />}
+                  {key === null && <span className="absolute inset-x-0 bottom-0 bg-surface-1 py-0.5 text-[11px] font-semibold text-fg">{t('settings.product.photoAuto')}</span>}
+                  {key === '' && t('settings.product.photoNone')}
+                </button>
+              );
+            })}
+          </div>
+        </div>
         <div className="flex flex-col gap-2 sm:col-span-2">
           <Switch
             checked={form.trackStock}
@@ -449,6 +479,7 @@ export function ProductsTab({ data }: { data: SettingsBundle }) {
                   onClick={() => setEditing({ product: p })}
                   className={clsx('flex w-full items-center gap-3 px-3.5 py-2.5 text-start text-sm hover:bg-surface-2', !p.active && 'opacity-50')}
                 >
+                  <ProductPhoto product={p} className="size-9" />
                   <span className="flex-1 font-medium">{p.name}</span>
                   {p.trackStock && <StockPill left={p.stockQty} lowAt={p.lowStockAt} />}
                   <Money value={p.price} className="w-20 justify-end" />

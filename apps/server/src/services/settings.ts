@@ -8,6 +8,7 @@ import {
   ruleEffectSchema,
   ruleMatchSchema,
   isOwnVip,
+  PRODUCT_IMAGES,
 } from '@lounge/core';
 import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -383,6 +384,7 @@ export const productInput = z.object({
   lowStockAt: z.number().int().min(0).default(0),
   active: z.boolean().default(true),
   sort: z.number().int().default(0),
+  image: z.enum([...PRODUCT_IMAGES, '']).nullable().optional(),
   /**
    * Pieces on the shelf: the opening count of a new product, or a recount when editing. Never a
    * default (a partial update must not reset the stock); every change is a stock movement.

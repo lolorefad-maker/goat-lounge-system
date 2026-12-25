@@ -99,6 +99,13 @@
       "when": 1798136864896,
       "tag": "0013_stale_living_lightning",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1798161929019,
+      "tag": "0014_right_agent_zero",
+      "breakpoints": true
     }
   ]
 }

@@ -10,3 +10,4 @@ export * from './reservations';
 export * from './rewards';
 export * from './session';
 export * from './time';
+export * from './productImage';

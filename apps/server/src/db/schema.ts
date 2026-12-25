@@ -206,6 +206,8 @@ export const products = pgTable('products', {
   lowStockAt: integer('low_stock_at').notNull().default(0),
   /** Pieces per carton, remembered from the last delivery so the next one is prefilled. */
   packSize: integer('pack_size'),
+  /** Photo picked by hand (a PRODUCT_IMAGES key), '' for none; null: chosen by name and price. */
+  image: text('image'),
   active: boolean('active').notNull().default(true),
   sort: integer('sort').notNull().default(0),
   /** "Deleted" by the owner: gone from every list; sold items keep their own name and price. */

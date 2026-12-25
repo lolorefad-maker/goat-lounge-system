@@ -78,6 +78,7 @@ export const setupFileSchema = z.object({
         trackStock: z.boolean(),
         lowStockAt: z.number().int().min(0),
         packSize: z.number().int().min(1).nullish(),
+        image: z.string().max(40).nullish(),
         active: z.boolean(),
         sort: z.number().int(),
       }),
@@ -118,7 +119,7 @@ export async function exportSetup(q: Q, actor: Actor, now: number): Promise<Setu
       .map((s) => ({ name: s.name, type: s.type, tier: s.tier, zone: s.zone, modes: s.modes, sort: s.sort, maintenance: s.maintenance, maintenanceNote: s.maintenanceNote, active: s.active })),
     rules: rules.map((r) => ({ name: r.name, priority: r.priority, active: r.active, effect: r.effect as SetupFile['rules'][number]['effect'], ...split(r.match) })) as SetupFile['rules'],
     packages: pkgs.map((p) => ({ name: p.name, minutes: p.minutes, price: p.price, active: p.active, ...split(p.match) })) as SetupFile['packages'],
-    products: prods.map((p) => ({ name: p.name, category: p.category, price: p.price, trackStock: p.trackStock, lowStockAt: p.lowStockAt, packSize: p.packSize, active: p.active, sort: p.sort })),
+    products: prods.map((p) => ({ name: p.name, category: p.category, price: p.price, trackStock: p.trackStock, lowStockAt: p.lowStockAt, packSize: p.packSize, image: p.image, active: p.active, sort: p.sort })),
     controllers: ctrls.sort((a, b) => a.number - b.number).map((c) => ({ number: c.number, note: c.note, active: c.active })),
   };
 }

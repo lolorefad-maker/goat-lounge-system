@@ -726,6 +726,9 @@ export const ar = {
     },
     product: {
       add: 'إضافة منتج',
+      photo: 'الصورة',
+      photoAuto: 'تلقائي',
+      photoNone: 'بدون',
       name: 'الاسم',
       category: 'الفئة',
       price: 'السعر',

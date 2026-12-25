@@ -13,6 +13,7 @@ import { can, useAuth } from '../../lib/auth';
 import { useFmt } from '../../lib/format';
 import { useMovements, useStock } from '../../lib/queries';
 import type { Product, StockMovement } from '../../lib/types';
+import { ProductPhoto } from '../cafe/ProductPhoto';
 import { stockLevel, type StockLevel } from '../cafe/products';
 import { ProductModal } from '../settings/CatalogTabs';
 import { autoFocusField } from '../../lib/viewport';
@@ -144,6 +145,7 @@ export function StockPage() {
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
                   <button onClick={() => setOpenId(open ? null : p.id)} className="flex min-w-0 flex-1 items-center gap-3 text-start" aria-expanded={open}>
                     <ChevronDown className={clsx('size-4 shrink-0 text-faint transition-transform', open && 'rotate-180')} />
+                    <ProductPhoto product={p} className="size-11" />
                     <div className="min-w-0">
                       <div className="truncate font-semibold">{p.name}</div>
                       <div className="text-xs text-faint">
