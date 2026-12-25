@@ -27,6 +27,7 @@ import { useFmt } from '../../lib/format';
 import { rateNow, sessionClock, type StationView } from '../../lib/live';
 import { useFloor, useProducts, useSessionBill } from '../../lib/queries';
 import type { Floor, FloorSession, Station } from '../../lib/types';
+import { hasPhoto, TilePhoto } from '../cafe/ProductPhoto';
 import { useCart } from '../cafe/products';
 import { BillWhatsAppButton } from '../checkout/BillWhatsAppButton';
 import { WhatsAppButton } from '../rewards/WhatsAppButton';
@@ -470,6 +471,7 @@ function QuickCafeDialog({
   const products = useProducts();
   const productList = products.data ?? [];
   const activeProducts = useMemo(() => productList.filter((p) => p.active), [productList]);
+  const photos = activeProducts.some(hasPhoto);
   const categories = useMemo(() => [...new Set(activeProducts.map((p) => p.category))], [activeProducts]);
   const [selectedCat, setSelectedCat] = useState<string | null>(null);
 
@@ -532,7 +534,7 @@ function QuickCafeDialog({
         </div>
 
         {/* Products Grid */}
-        <div className="grid max-h-60 grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3 p-1">
+        <div className="grid max-h-[50dvh] grid-cols-[repeat(auto-fill,minmax(6.5rem,1fr))] gap-2 overflow-y-auto p-1">
           {displayedProducts.map((p) => {
             const inCart = cart.lines.get(p.id) ?? 0;
             return (
@@ -545,8 +547,9 @@ function QuickCafeDialog({
                   inCart > 0 ? 'border-amber-500 bg-amber-500/10' : 'border-line bg-surface-2 hover:border-line-strong',
                 )}
               >
-                <span className="w-full truncate font-medium text-fg">{p.name}</span>
-                <span className="mt-1 flex w-full items-center justify-between text-[11px] font-mono font-semibold text-muted">
+                {photos && <TilePhoto product={p} />}
+                <span className="w-full break-words text-sm font-semibold leading-snug text-fg">{p.name}</span>
+                <span className="mt-auto flex w-full items-center justify-between pt-1 text-sm font-bold text-fg">
                   <Money value={p.price} />
                   {inCart > 0 && (
                     <span className="rounded-full bg-amber-500 px-1.5 py-0.2 text-[10px] font-bold text-white">

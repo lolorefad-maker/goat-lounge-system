@@ -1,5 +1,6 @@
 import { productImage } from '@lounge/core';
 import { clsx } from 'clsx';
+import { Coffee } from 'lucide-react';
 import type { Product } from '../../lib/types';
 
 const files = import.meta.glob<string>('../../assets/products/*.webp', { eager: true, query: '?url&no-inline', import: 'default' });
@@ -20,4 +21,14 @@ export function ProductPhoto({ product, className }: { product: Shown; className
   const key = photoKey(product);
   if (!key) return null;
   return <img src={photoUrl(key)} alt="" width={176} height={176} loading="lazy" decoding="async" draggable={false} className={clsx('shrink-0 rounded-control object-cover', className)} />;
+}
+
+/** Top of a product button. Buttons keep one height: a product without a photo gets a cup in its place. */
+export function TilePhoto({ product }: { product: Shown }) {
+  if (hasPhoto(product)) return <ProductPhoto product={product} className="mb-1.5 aspect-square w-full" />;
+  return (
+    <span className="mb-1.5 grid aspect-square w-full place-items-center rounded-control bg-surface-3 text-faint">
+      <Coffee className="size-7" />
+    </span>
+  );
 }

@@ -1,5 +1,5 @@
 import { clsx } from 'clsx';
-import { Coffee, Minus, Plus, Trash2 } from 'lucide-react';
+import { Minus, Plus, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '../../components/ui/button';
@@ -8,7 +8,7 @@ import { useT } from '../../i18n';
 import { useAuth } from '../../lib/auth';
 import { onLiveEvent } from '../../lib/realtime';
 import type { Product } from '../../lib/types';
-import { hasPhoto, ProductPhoto } from './ProductPhoto';
+import { hasPhoto, ProductPhoto, TilePhoto } from './ProductPhoto';
 
 export function useCart() {
   const [lines, setLines] = useState<Map<string, number>>(new Map());
@@ -43,7 +43,6 @@ export function QuickProducts({ products, cart }: { products: Product[]; cart: C
   const [cat, setCat] = useState<string | null>(null);
   const current = cat && categories.includes(cat) ? cat : null;
   const list = current ? active.filter((p) => p.category === current) : active;
-  // Tiles keep one height: a product without a photo gets a cup in its place.
   const photos = active.some(hasPhoto);
   if (active.length === 0) return <p className="text-sm text-faint">{t('cafe.noProducts')}</p>;
 
@@ -73,22 +72,14 @@ export function QuickProducts({ products, cart }: { products: Product[]; cart: C
               disabled={out}
               onClick={() => cart.add(p.id)}
               className={clsx(
-                'relative flex min-h-14 flex-col items-start justify-center rounded-control border px-2.5 py-1.5 text-start transition-all active:scale-[0.97] disabled:opacity-40',
+                'relative flex min-h-14 flex-col items-start justify-start rounded-control border px-2.5 py-1.5 text-start transition-all active:scale-[0.97] disabled:opacity-40',
                 inCart ? 'border-accent/60 bg-accent/10' : 'border-line bg-surface-2 hover:border-line-strong',
               )}
             >
-              {hasPhoto(p) ? (
-                <ProductPhoto product={p} className="mb-1.5 aspect-square w-full" />
-              ) : (
-                photos && (
-                  <span className="mb-1.5 grid aspect-square w-full place-items-center rounded-control bg-surface-3 text-faint">
-                    <Coffee className="size-7" />
-                  </span>
-                )
-              )}
-              <span className="w-full truncate text-sm font-medium">{p.name}</span>
-              <span className="mt-0.5 flex w-full items-center justify-between gap-1">
-                <Money value={p.price} className="text-xs text-muted" />
+              {photos && <TilePhoto product={p} />}
+              <span className="w-full break-words text-sm font-semibold leading-snug">{p.name}</span>
+              <span className="mt-auto flex w-full flex-wrap items-center justify-between gap-1 pt-0.5">
+                <Money value={p.price} className="text-sm font-bold" />
                 {/* What is left on the shelf once this pick goes on the account. */}
                 {p.trackStock && <StockPill left={p.stockQty - inCart} lowAt={p.lowStockAt} />}
               </span>
@@ -204,7 +195,7 @@ export function CartLines({ cart, products }: { cart: Cart; products: Product[] 
           <li key={i.productId} className="flex items-center gap-2 py-2.5">
             <ProductPhoto product={p} className="size-10" />
             <div className="min-w-0 flex-1">
-              <div className="truncate text-sm font-medium">{p.name}</div>
+              <div className="break-words text-sm font-medium">{p.name}</div>
               <Money value={p.price * i.qty} className="text-xs text-muted" />
             </div>
             <div className="flex items-center gap-1 rounded-control bg-surface-2 p-0.5">

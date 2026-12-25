@@ -147,7 +147,7 @@ export function StockPage() {
                     <ChevronDown className={clsx('size-4 shrink-0 text-faint transition-transform', open && 'rotate-180')} />
                     <ProductPhoto product={p} className="size-11" />
                     <div className="min-w-0">
-                      <div className="truncate font-semibold">{p.name}</div>
+                      <div className="break-words font-semibold">{p.name}</div>
                       <div className="text-xs text-faint">
                         {p.category} · <Money value={p.price} /> / {t('goods.pieces')}
                         {p.packSize ? <> · <Num>{p.packSize}</Num> {t('goods.perCarton')}</> : null}

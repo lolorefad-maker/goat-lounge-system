@@ -77,7 +77,7 @@ export function StockButton() {
               {list.map((p) => (
                 <li key={p.id} className="flex items-center gap-3 px-3.5 py-2.5">
                   <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium">{p.name}</div>
+                    <div className="break-words font-medium">{p.name}</div>
                     <div className="truncate text-xs text-faint">{p.category}</div>
                   </div>
                   <div

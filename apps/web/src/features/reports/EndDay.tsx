@@ -166,7 +166,7 @@ export function EndDayDialog({ report, onClose, onPrintDay }: { report: DayRepor
               <div className="flex flex-col divide-y divide-line border-t border-line">
                 {tracked.map((p) => (
                   <label key={p.id} className="flex items-center gap-3 px-4 py-2 text-sm">
-                    <span className="flex-1 truncate">{p.name}</span>
+                    <span className="min-w-0 flex-1 break-words">{p.name}</span>
                     <span className="text-xs text-faint">
                       {t('reports.systemQty')} <Num className="font-medium text-muted">{p.stockQty}</Num>
                     </span>
