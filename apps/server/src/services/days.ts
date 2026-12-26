@@ -289,13 +289,6 @@ const nextDay = (day: string) => DateTime.fromISO(day).plus({ days: 1 }).toISODa
 /** `candidate`, or the day after `day` when it is not later than it. */
 const laterDay = (candidate: string, day: string) => (candidate > day ? candidate : nextDay(day));
 
-/**
- * The day that opens when one is ended by hand. The night is over, so it is named after the calendar date
- * even before the cutoff: ended on Friday at 3:30 am, what comes next is Friday — not "still Thursday",
- * which also left every following day one behind.
- */
-const dayAfterClose = (branch: Branch, day: string, now: number) => laterDay(businessDayOf(now, branch.timezone, '00:00'), day);
-
 type CloseOpts = { auto: boolean; counts: { productId: string; countedQty: number }[]; shift?: { countedCash: number; note?: string | null } | null };
 
 async function closeAndRoll(ctx: AppContext, actor: Actor | { id: null; branchId: string }, opts: CloseOpts) {
@@ -334,7 +327,8 @@ async function closeDayTx(tx: Tx, record: Record_, ctx: AppContext, actor: Actor
     // (Only the old midnight mode splits a session between two days.)
     if (branch.settings.day.autoCloseDay) await carryOpenSessions(tx, branch, day, asOf);
 
-    const next = opts.auto ? laterDay(businessDayOf(now, branch.timezone, branch.settings.day.cutoff), day) : dayAfterClose(branch, day, now);
+    // Ended by hand: simply the following day, whatever the clock says.
+    const next = opts.auto ? laterDay(businessDayOf(now, branch.timezone, branch.settings.day.cutoff), day) : nextDay(day);
     // Midnight with the drawer open: close it uncounted and carry its cash into a new shift.
     const rolled = opts.auto ? await rollShiftAtDayEnd(tx, record, branch.id, next, now) : null;
 
@@ -404,7 +398,8 @@ export async function resetLedger(ctx: AppContext, actor: Actor, raw: unknown) {
       .update(businessDays)
       .set({ status: 'closed', closedAt: new Date(now), closedBy: actor.id, archived: true })
       .where(eq(businessDays.branchId, branch.id));
-    const next = dayAfterClose(branch, day, now);
+    // A fresh start takes the calendar's date (no cutoff).
+    const next = laterDay(businessDayOf(now, branch.timezone, '00:00'), day);
     await tx.insert(businessDays).values({ id: newId(), branchId: branch.id, day: next, status: 'open', openedAt: new Date(now) });
     await record({ type: 'ledger.reset', entity: 'day', payload: { throughDay: day, next, shiftClosed: !!s } });
     return { throughDay: day, next };

@@ -2416,7 +2416,6 @@ async function shiftsOfDay(q, dayShifts) {
 }
 var nextDay = (day) => DateTime3.fromISO(day).plus({ days: 1 }).toISODate();
 var laterDay = (candidate, day) => candidate > day ? candidate : nextDay(day);
-var dayAfterClose = (branch, day, now) => laterDay(businessDayOf(now, branch.timezone, "00:00"), day);
 async function closeAndRoll(ctx2, actor, opts) {
   return mutate(ctx2, actor, (tx, record) => closeDayTx(tx, record, ctx2, actor, opts));
 }
@@ -2443,7 +2442,7 @@ async function closeDayTx(tx, record, ctx2, actor, opts) {
     }
     const asOf = opts.auto ? Math.min(now, businessDayRange(day, branch.timezone, branch.settings.day.cutoff).end) : now;
     if (branch.settings.day.autoCloseDay) await carryOpenSessions(tx, branch, day, asOf);
-    const next = opts.auto ? laterDay(businessDayOf(now, branch.timezone, branch.settings.day.cutoff), day) : dayAfterClose(branch, day, now);
+    const next = opts.auto ? laterDay(businessDayOf(now, branch.timezone, branch.settings.day.cutoff), day) : nextDay(day);
     const rolled = opts.auto ? await rollShiftAtDayEnd(tx, record, branch.id, next, now) : null;
     await tx.update(businessDays).set({ status: "closed", closedAt: new Date(now), closedBy: actor.id, auto: opts.auto }).where(and9(eq9(businessDays.branchId, branch.id), eq9(businessDays.day, day)));
     const report = await buildDayReport(tx, branch, day, now);
@@ -2483,7 +2482,7 @@ async function resetLedger(ctx2, actor, raw) {
       await tx.update(shifts).set({ status: "closed", closedAt: new Date(now), closedBy: actor.id, expectedCash: summary.expectedCash, countedCash: null, variance: null }).where(and9(eq9(shifts.id, s.id), eq9(shifts.status, "open")));
     }
     await tx.update(businessDays).set({ status: "closed", closedAt: new Date(now), closedBy: actor.id, archived: true }).where(eq9(businessDays.branchId, branch.id));
-    const next = dayAfterClose(branch, day, now);
+    const next = laterDay(businessDayOf(now, branch.timezone, "00:00"), day);
     await tx.insert(businessDays).values({ id: newId(), branchId: branch.id, day: next, status: "open", openedAt: new Date(now) });
     await record({ type: "ledger.reset", entity: "day", payload: { throughDay: day, next, shiftClosed: !!s } });
     return { throughDay: day, next };

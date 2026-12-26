@@ -17,7 +17,7 @@ const sell = async () => {
 };
 const dayNow = async () => (await get('/api/reports/day')).day;
 
-it('a reset or a day ended before 6 am opens the day of the calendar, every night', async () => {
+it('a reset opens the day of the calendar; ending a day opens the following one, whatever the hour', async () => {
   expect(await dayNow()).toBe('2026-12-24');
   h.advance(9 * 60 + 34); // Friday 3:34 am
   expect((await post('/api/ledger/reset', { confirm: true })).json.next).toBe('2026-12-25');
@@ -25,10 +25,12 @@ it('a reset or a day ended before 6 am opens the day of the calendar, every nigh
   expect((await post('/api/days/close', {})).json).toMatchObject({ day: '2026-12-25', next: '2026-12-26' });
   h.advance(20 * 60); // Saturday 11:34 pm, before midnight
   expect((await post('/api/days/close', {})).json).toMatchObject({ day: '2026-12-26', next: '2026-12-27' });
+  h.advance(3 * 24 * 60); // ended days late: still the following day
+  expect((await post('/api/days/close', {})).json).toMatchObject({ day: '2026-12-27', next: '2026-12-28' });
 });
 
 it('the owner corrects the date of the open day; nothing but the date changes', async () => {
-  h.advance(24 * 60 * 3); // Tuesday 29th, the open day still says the 27th
+  // Tuesday 29th by the clock, the open day still says the 28th
   const st = (await h.floor()).stations[0];
   await post(`/api/stations/${st.id}/name`, { name: 'vip 3' });
   const s = (await post('/api/sessions', { stationId: st.id, mode: st.modes[0], kind: 'open' })).json.id;
