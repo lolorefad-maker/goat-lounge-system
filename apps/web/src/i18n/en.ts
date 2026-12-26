@@ -6,7 +6,7 @@ export const en: Dict = {
   ledger: {
     accountantTook: 'Taken by the accountant', deleteTitle: 'Confirm delete', deleteConfirm: 'Confirm delete',
     deleteBody: 'It leaves the day’s income and the ledger (even on a closed day), and its money is taken out of the shift. The audit log keeps who deleted it and why.',
-    cafeLog: 'Cafeteria purchases', dayProfit: 'Profit so far today', devicesPlayed: '{n} devices played', increase: 'Increase (what came in)',
+    cafeLog: 'Cafeteria count', playCount: 'PlayStation count', devicesLabel: 'Devices played', cafeDevices: 'On devices', cafeDirect: 'Direct sales', cafeUnpaid: 'Not paid yet', openNow: '+ {amount} on devices still open', dayProfit: 'Profit so far today', devicesPlayed: '{n} devices played',
     noShift: 'No shift was opened on this day', shiftOpenedAt: 'Opened', shiftFloat: 'Value when opened', shiftClosedAt: 'Closed',
     reset: 'Start from zero', resetTitle: 'Start the ledger from zero?',
     resetBody: 'Every earlier day disappears, and the current day and shift are closed without a count; a new day starts now. Playing devices are not touched. The old data stays saved, just hidden.',
@@ -186,7 +186,7 @@ export const en: Dict = {
   reports: {
     day: 'Business day', revenue: 'Revenue', time: 'Play time', items: 'Cafeteria', bills: 'bills', discounts: 'Discounts',
     payments: 'Payments', deposits: 'Deposits', refunds: 'Refunds', net: 'Net', stations: 'Station performance',
-    products: 'Cafeteria count', soldPaid: 'Sold and paid', pieces: 'pieces', onOpenDevices: 'On devices still open — join the count when paid', voids: 'Voids', reservations: 'Reservations', openSessions: 'Open sessions', runningValue: 'Current value',
+    products: 'Cafeteria count', productsSold: 'Cafeteria by item', soldPaid: 'Sold and paid', pieces: 'pieces', onOpenDevices: 'On devices still open — join the count when paid', voids: 'Voids', reservations: 'Reservations', openSessions: 'Open sessions', runningValue: 'Current value',
     carriedIn: 'Includes {amount} from stations playing when the day ended', carriedOut: '{amount} of it was counted on the day before', latePayments: 'Cash and visa include {amount} received after the day ended, for stations that were playing',
     runningNow: '+ {amount} on stations playing now — counted when paid', autoShift: 'Closed by itself at {time} — not counted', countShift: 'Count the drawer',
     shifts: 'Shifts', stock: 'Stock count', closeDay: 'End the day', closeDayTitle: 'Close business day {day}',

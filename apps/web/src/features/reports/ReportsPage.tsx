@@ -7,7 +7,9 @@ import {
   CalendarRange,
   CalendarSearch,
   ChevronDown,
+  Coffee,
   CreditCard,
+  Gamepad2,
   Lock,
   Printer,
   Receipt,
@@ -186,7 +188,7 @@ function DailyTab({
         <>
           <DaySummary r={r} />
           <DailyLog day={r.day} isOpenDay={r.status === 'open'} />
-          <CafeLog day={r.day} />
+          <CafeLog day={r.day} isOpenDay={r.status === 'open'} />
           <ReportView r={r} />
         </>
       )}
@@ -208,8 +210,8 @@ function DailyTab({
 }
 
 /**
- * What the owner asks first, in one look: when the shift was opened and with how much, what came in
- * (cash and visa), how many devices played and what the day earned so far.
+ * What the owner asks first, in one look: what the day earned (cash and visa), then the two counts side
+ * by side — play time, and the cafeteria with what went to devices and what was sold directly.
  */
 function DaySummary({ r }: { r: DayReport }) {
   const { t } = useT();
@@ -219,9 +221,13 @@ function DaySummary({ r }: { r: DayReport }) {
   const devices = (log.data ?? []).filter((x) => !x.counter && !x.carried).length + (r.status === 'open' ? r.openSessions.count : 0);
   const taken = useWithdrawals(r.day).data ?? [];
   const takenTotal = taken.reduce((a, w) => a + w.amount, 0);
+  const direct = (log.data ?? []).filter((x) => x.counter).reduce((a, x) => a + x.itemsTotal, 0);
+  // What devices still open have so far: not in the day's numbers until they are paid.
+  const openCafe = r.status === 'open' ? (floor.data?.sessions ?? []).reduce((a, x) => a + x.itemsTotal - (x.carried?.items ?? 0), 0) : 0;
+  const openPlay = r.status === 'open' ? Math.max(0, r.openSessions.runningValue - openCafe) : 0;
   return (
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[1.3fr_1fr_1.2fr] lg:gap-4">
-      <Card className="relative overflow-hidden p-5">
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 lg:gap-4">
+      <Card className="relative overflow-hidden p-5 sm:max-lg:col-span-2">
         <span aria-hidden className="absolute inset-y-0 start-0 w-1 bg-accent" />
         <div className="text-sm text-muted">{t('ledger.dayProfit')}</div>
         <Money value={r.revenue.total} currency className="mt-2 text-4xl font-semibold tracking-tight" />
@@ -237,12 +243,23 @@ function DaySummary({ r }: { r: DayReport }) {
         {r.status === 'open' && r.openSessions.runningValue > 0 && (
           <div className="mt-2 text-xs text-st-reserved">{t('reports.runningNow', { amount: f.money(r.openSessions.runningValue) })}</div>
         )}
+        <div className="mt-3 border-t border-line pt-2">
+          <Row className="!py-0.5" label={<span className="flex items-center gap-2"><Banknote className="size-4" />{t('checkout.cash')}</span>} value={<Money value={r.payments.byMethod.cash ?? 0} className="font-semibold text-fg" />} />
+          <Row className="!py-0.5" label={<span className="flex items-center gap-2"><CreditCard className="size-4" />{t('checkout.card')}</span>} value={<Money value={r.payments.byMethod.card ?? 0} className="font-semibold text-fg" />} />
+        </div>
       </Card>
-      <Card className="flex flex-col justify-center gap-2 p-5">
-        <div className="text-sm text-muted">{t('ledger.increase')}</div>
-        <Money value={r.payments.net} currency className="text-3xl font-semibold" />
-        <Row className="!py-0" label={<span className="flex items-center gap-2"><Banknote className="size-4" />{t('checkout.cash')}</span>} value={<Money value={r.payments.byMethod.cash ?? 0} className="font-semibold text-fg" />} />
-        <Row className="!py-0" label={<span className="flex items-center gap-2"><CreditCard className="size-4" />{t('checkout.card')}</span>} value={<Money value={r.payments.byMethod.card ?? 0} className="font-semibold text-fg" />} />
+      <Card className="flex flex-col p-5">
+        <div className="flex items-center gap-2 text-sm text-muted"><Gamepad2 className="size-4" /> {t('ledger.playCount')}</div>
+        <Money value={r.revenue.time} currency className="mt-2 text-3xl font-semibold" />
+        <Row className="mt-2 !py-0.5" label={t('ledger.devicesLabel')} value={<Num className="font-semibold text-fg">{devices}</Num>} />
+        {openPlay > 0 && <div className="mt-auto pt-2 text-xs text-st-reserved">{t('ledger.openNow', { amount: f.money(openPlay) })}</div>}
+      </Card>
+      <Card className="flex flex-col p-5">
+        <div className="flex items-center gap-2 text-sm text-muted"><Coffee className="size-4" /> {t('reports.products')}</div>
+        <Money value={r.revenue.items} currency className="mt-2 text-3xl font-semibold" />
+        <Row className="mt-2 !py-0.5" label={t('ledger.cafeDevices')} value={log.data ? <Money value={r.revenue.items - direct} className="font-semibold text-fg" /> : '…'} />
+        <Row className="!py-0.5" label={t('ledger.cafeDirect')} value={log.data ? <Money value={direct} className="font-semibold text-fg" /> : '…'} />
+        {openCafe > 0 && <div className="mt-auto pt-2 text-xs text-st-reserved">{t('ledger.openNow', { amount: f.money(openCafe) })}</div>}
       </Card>
       {taken.length > 0 && (
       <Card className="flex flex-col justify-center gap-2 p-5">
@@ -294,7 +311,7 @@ function CafeCount({ r }: { r: DayReport }) {
   );
   return (
     <>
-      <SectionTitle>{t('reports.products')}</SectionTitle>
+      <SectionTitle>{t('reports.productsSold')}</SectionTitle>
       {r.products.length === 0 ? (
         <p className="text-sm text-faint">{t('reports.noData')}</p>
       ) : (

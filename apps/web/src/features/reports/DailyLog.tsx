@@ -524,35 +524,72 @@ export function PaidChips({ paid }: { paid: Record<string, number> }) {
   );
 }
 
-/** What was bought at the cafeteria counter (no device): one line per sale, with what was taken and how it was paid. */
-export function CafeLog({ day }: { day: string }) {
+/**
+ * The cafeteria's one list: what went to each device and what was sold directly, each line saying which.
+ * Only a direct sale is deleted from here; a device's drinks are part of its bill, in the list above.
+ */
+export function CafeLog({ day, isOpenDay }: { day: string; isOpenDay: boolean }) {
   const { t } = useT();
   const f = useFmt();
   const log = useSessionsLog(day);
+  const floor = useFloor();
   const [deleting, setDeleting] = useState<Row | null>(null);
-  const sales = (log.data ?? []).filter((r) => r.counter);
-  const total = sales.reduce((a, r) => a + r.total, 0);
-  if (log.isLoading || sales.length === 0) return null;
+  const paid = (log.data ?? [])
+    .map((r): Row => ({ ...r, itemsTotal: r.itemsTotal - (r.carriedOutItems ?? 0), open: false, unpaid: false }))
+    .filter((r) => r.counter || r.itemsTotal !== 0);
+  const open = (isOpenDay ? (floor.data?.sessions ?? []) : [])
+    .filter((s) => s.itemsTotal > 0)
+    .map((s) => ({
+      id: s.id,
+      name: s.deviceName ?? floor.data?.stations.find((x) => x.id === s.stationId)?.called ?? '—',
+      label: s.label,
+      items: s.items ?? [],
+      total: s.itemsTotal - (s.carried?.items ?? 0),
+    }));
+  if (log.isLoading || (paid.length === 0 && open.length === 0)) return null;
+  const sum = (list: Row[]) => list.reduce((a, r) => a + r.itemsTotal, 0);
+  const taken = (items: { name: string; qty: number }[]) => items.map((i) => `${i.qty}× ${i.name}`).join('، ');
   return (
     <Card className="overflow-hidden">
-      <div className="flex items-center justify-between gap-3 px-5 pt-5">
-        <SectionTitle>{t('ledger.cafeLog')}</SectionTitle>
-        <Money value={total} className="mb-3 font-semibold" />
+      <div className="px-5 pt-5">
+        <div className="flex items-center justify-between gap-3">
+          <SectionTitle>{t('ledger.cafeLog')}</SectionTitle>
+          <Money value={sum(paid)} currency className="mb-3 font-semibold" />
+        </div>
+        <div className="mb-3 flex flex-wrap gap-x-5 gap-y-1 text-sm text-muted">
+          <span>{t('ledger.cafeDevices')} <Money value={sum(paid.filter((r) => !r.counter))} className="font-semibold text-fg" /></span>
+          <span>{t('ledger.cafeDirect')} <Money value={sum(paid.filter((r) => r.counter))} className="font-semibold text-fg" /></span>
+        </div>
       </div>
       <ul className="flex flex-col divide-y divide-line border-t border-line">
-        {sales.map((r) => (
+        {paid.map((r) => (
           <li key={r.billId} className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-5 py-3">
             <div className="min-w-0 flex-1 basis-56">
               <div className="flex flex-wrap items-center gap-x-2 text-sm">
-                <Coffee className="size-4 text-muted" aria-hidden />
-                <span className="tabular-nums text-muted">{r.startedAt ? f.time(r.startedAt) : '—'}</span>
-                {r.label && <span className="font-medium">{r.label}</span>}
+                {r.counter ? <Coffee className="size-4 text-muted" aria-hidden /> : <Gamepad2 className="size-4 text-muted" aria-hidden />}
+                <span className="font-semibold">{r.counter ? t('ledger.cafeDirect') : <span className="num">{r.stationName ?? '—'}</span>}</span>
+                {r.label && <span className="text-muted">{r.label}</span>}
+                <span className="text-xs tabular-nums text-muted">{r.endedAt ? f.time(r.endedAt) : '—'}</span>
               </div>
-              <div className="mt-0.5 text-xs text-muted">{r.items.map((i) => `${i.qty}× ${i.name}`).join('، ')}</div>
+              <div className="mt-0.5 text-xs text-muted">{taken(r.items)}</div>
             </div>
-            <PaidChips paid={r.paidByMethod} />
-            <Money value={r.total} className="font-semibold" />
-            <DeleteRowButton onClick={() => setDeleting({ ...r, open: false, unpaid: false })} />
+            {r.counter && <PaidChips paid={r.paidByMethod} />}
+            <Money value={r.itemsTotal} className="font-semibold" />
+            {r.counter && <DeleteRowButton onClick={() => setDeleting(r)} />}
+          </li>
+        ))}
+        {open.map((r) => (
+          <li key={r.id} className="flex flex-wrap items-center gap-x-4 gap-y-1.5 bg-surface-2/70 px-5 py-3">
+            <div className="min-w-0 flex-1 basis-56">
+              <div className="flex flex-wrap items-center gap-x-2 text-sm">
+                <Gamepad2 className="size-4 text-muted" aria-hidden />
+                <span className="num font-semibold">{r.name}</span>
+                {r.label && <span className="text-muted">{r.label}</span>}
+                <span data-status="ending" className="st-soft rounded-full px-2 py-0.5 text-xs font-medium">{t('ledger.cafeUnpaid')}</span>
+              </div>
+              <div className="mt-0.5 text-xs text-muted">{taken(r.items)}</div>
+            </div>
+            <Money value={r.total} className="font-semibold text-muted" />
           </li>
         ))}
       </ul>
@@ -560,4 +597,3 @@ export function CafeLog({ day }: { day: string }) {
     </Card>
   );
 }
-
