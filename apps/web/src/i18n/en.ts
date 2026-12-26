@@ -142,6 +142,7 @@ export const en: Dict = {
     emptyCart: 'Nothing picked', sent: 'Added to the device account', noProducts: 'No products. Add them in Settings.', clear: 'Clear',
     title: 'Cafeteria', hint: 'Sell drinks and snacks to someone not on a station — paid on the spot, out of the stock.',
     order: 'Order', total: 'Total', sell: 'Complete sale', sold: 'Sold — bill no. {n}', received: 'Amount received (optional)',
+    pending: '{n} pieces were picked but not added to the account', pendingAdd: 'Add them', pendingDrop: 'Remove them', waiting: '{n} not sold yet',
   },
   endDay: {
     button: 'End the day', title: 'End {day}',
@@ -185,7 +186,7 @@ export const en: Dict = {
   reports: {
     day: 'Business day', revenue: 'Revenue', time: 'Play time', items: 'Cafeteria', bills: 'bills', discounts: 'Discounts',
     payments: 'Payments', deposits: 'Deposits', refunds: 'Refunds', net: 'Net', stations: 'Station performance',
-    products: 'Best sellers', voids: 'Voids', reservations: 'Reservations', openSessions: 'Open sessions', runningValue: 'Current value',
+    products: 'Cafeteria count', soldPaid: 'Sold and paid', pieces: 'pieces', onOpenDevices: 'On devices still open — join the count when paid', voids: 'Voids', reservations: 'Reservations', openSessions: 'Open sessions', runningValue: 'Current value',
     carriedIn: 'Includes {amount} from stations playing when the day ended', carriedOut: '{amount} of it was counted on the day before', latePayments: 'Cash and visa include {amount} received after the day ended, for stations that were playing',
     runningNow: '+ {amount} on stations playing now — counted when paid', autoShift: 'Closed by itself at {time} — not counted', countShift: 'Count the drawer',
     shifts: 'Shifts', stock: 'Stock count', closeDay: 'End the day', closeDayTitle: 'Close business day {day}',

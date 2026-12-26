@@ -3,11 +3,11 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { mutate, type AppContext, type Record_ } from '../context';
 import type { Q, Tx } from '../db';
-import { orderItems, orders, products, sessions, stockMovements } from '../db/schema';
+import { orderItems, orders, products, stockMovements } from '../db/schema';
 import type { Actor } from '../lib/auth';
 import { notFound } from '../lib/errors';
 import { newId } from '../lib/ids';
-import { currentDay, getBranch, resolveApproval, type Branch } from './common';
+import { currentDay, getBranch, lockSession, resolveApproval, type Branch } from './common';
 
 export const createOrderInput = z.object({
   /** null/absent → walk-in (counter) order. */
@@ -34,11 +34,7 @@ export async function createOrder(ctx: AppContext, actor: Actor, raw: unknown) {
     const branch = await getBranch(tx, actor.branchId);
 
     if (input.sessionId) {
-      const [s] = await tx
-        .select({ status: sessions.status })
-        .from(sessions)
-        .where(and(eq(sessions.id, input.sessionId), eq(sessions.branchId, branch.id)));
-      if (!s) throw notFound('session');
+      const s = await lockSession(tx, branch.id, input.sessionId);
       if (s.status !== 'running' && s.status !== 'ended') throw new DomainError('session_closed', 'Session is already closed');
     }
     return insertOrder(tx, record, branch, actor, input, now);

@@ -41,6 +41,8 @@ export interface FloorSession {
   endedAt: number | null;
   itemsCount: number;
   itemsTotal: number;
+  /** What was taken so far, by name. */
+  items?: { name: string; qty: number; amount: number }[];
   paid: number;
   paidByMethod: Record<string, number>;
   segments: Segment[];

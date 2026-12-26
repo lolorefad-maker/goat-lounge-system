@@ -28,7 +28,7 @@ import { rateNow, sessionClock, type StationView } from '../../lib/live';
 import { useFloor, useProducts, useSessionBill } from '../../lib/queries';
 import type { Floor, FloorSession, Station } from '../../lib/types';
 import { hasPhoto, TilePhoto } from '../cafe/ProductPhoto';
-import { useCart } from '../cafe/products';
+import { PendingDrinks, useCart } from '../cafe/products';
 import { BillWhatsAppButton } from '../checkout/BillWhatsAppButton';
 import { WhatsAppButton } from '../rewards/WhatsAppButton';
 import { SheetFormatBar, cellFx } from './SheetFormatBar';
@@ -475,7 +475,10 @@ function QuickCafeDialog({
   const categories = useMemo(() => [...new Set(activeProducts.map((p) => p.category))], [activeProducts]);
   const [selectedCat, setSelectedCat] = useState<string | null>(null);
 
-  const cart = useCart();
+  const cart = useCart(sessionId);
+  // Closing with items picked but not added: ask, never drop them silently.
+  const [asking, setAsking] = useState(false);
+  const leave = () => (cart.count > 0 ? setAsking(true) : onClose());
   const { busy, run } = useAction();
   const bill = useSessionBill(sessionId);
   const existingItems = bill.data?.items ?? [];
@@ -506,7 +509,7 @@ function QuickCafeDialog({
   };
 
   return (
-    <Modal open onOpenChange={(o) => !o && onClose()} title={`كافيتريا الجهاز: ${stationName}`} size="md">
+    <Modal open onOpenChange={(o) => !o && leave()} title={`كافيتريا الجهاز: ${stationName}`} size="md">
       <div className="flex flex-col gap-4 font-sans text-xs">
         {/* Categories Bar */}
         <div className="flex flex-wrap gap-1 border-b border-line pb-2.5">
@@ -615,8 +618,11 @@ function QuickCafeDialog({
         )}
 
         {/* Modal Footer */}
+        {asking && cart.count > 0 ? (
+          <PendingDrinks sessionId={sessionId} onDone={onClose} />
+        ) : (
         <div className="flex items-center justify-end gap-2 border-t border-line pt-3">
-          <Button variant="ghost" size="md" onClick={onClose}>
+          <Button variant="ghost" size="md" onClick={leave}>
             إلغاء
           </Button>
           <Button
@@ -630,6 +636,7 @@ function QuickCafeDialog({
             إضافة للحساب ✓ (<Money value={cartTotalAmount} />)
           </Button>
         </div>
+        )}
       </div>
     </Modal>
   );
@@ -668,7 +675,8 @@ function QuickSettleDialog({
   const due = totals?.due ?? 0;
   const running = data?.session.status === 'running';
   const methodLabel = method === 'cash' ? t('sheetPay.cash') : t('sheetPay.cliq');
-  const blocked = !totals || due < 0;
+  const pending = useCart(sessionId).count > 0;
+  const blocked = !totals || due < 0 || pending;
   const title = t('sheetPay.title', { name: stationName });
 
   const confirm = async () => {
@@ -786,6 +794,7 @@ function QuickSettleDialog({
               ]}
             />
 
+            <PendingDrinks sessionId={sessionId} />
             {due < 0 && <p className="rounded-control border border-line px-3 py-2 text-xs text-muted">{t('sheetPay.refundFull')}</p>}
             {data.reward && (
               <p data-status="free" className="tint flex items-center gap-1.5 rounded-control border px-3 py-2 text-xs font-semibold">

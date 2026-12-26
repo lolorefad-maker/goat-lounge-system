@@ -9,7 +9,7 @@ import {
   type SessionTimeline,
 } from '@lounge/core';
 import { and, asc, eq, inArray, or } from 'drizzle-orm';
-import type { Q } from '../db';
+import type { Q, Tx } from '../db';
 import {
   branches,
   businessDays,
@@ -89,6 +89,16 @@ export async function loadSegments(q: Q, sessionIds: string[]): Promise<Map<stri
 
 export async function getSession(q: Q, branchId: string, id: string): Promise<SessionRow> {
   const [s] = await q.select().from(sessions).where(and(eq(sessions.id, id), eq(sessions.branchId, branchId)));
+  if (!s) throw notFound('session');
+  return s;
+}
+
+/**
+ * Inside a write: hold the session until the transaction ends, so a drink added on one screen at the
+ * very moment another one takes the payment is either on that bill or refused — never on a closed device.
+ */
+export async function lockSession(tx: Tx, branchId: string, id: string): Promise<SessionRow> {
+  const [s] = await tx.select().from(sessions).where(and(eq(sessions.id, id), eq(sessions.branchId, branchId))).for('update');
   if (!s) throw notFound('session');
   return s;
 }

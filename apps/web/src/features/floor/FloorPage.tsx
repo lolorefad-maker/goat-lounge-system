@@ -10,6 +10,7 @@ import { toast } from 'sonner';
 import { toastError } from '../../components/ui/feedback';
 import { useT, type TKey } from '../../i18n';
 import { post } from '../../lib/api';
+import { COUNTER_CART, useCart } from '../cafe/products';
 import { can, useAuth } from '../../lib/auth';
 import { useSlowNow } from '../../lib/clock';
 import { useFmt } from '../../lib/format';
@@ -39,6 +40,7 @@ const matchesStatus = (f: StatusFilter, status: string) =>
 export function FloorPage() {
   const { t, tk } = useT();
   const role = useAuth((s) => s.user?.role);
+  const waiting = useCart(COUNTER_CART).count;
   const f = useFmt();
   const floor = useFloor();
   const shownName = useShownName(floor.data);
@@ -293,6 +295,11 @@ export function FloorPage() {
               className="flex h-9 shrink-0 items-center gap-2 rounded-full border border-line bg-surface-1 px-3.5 text-sm font-medium text-muted shadow-[var(--shadow-card)] hover:text-fg"
             >
               <Coffee className="size-4" /> {t('nav.cafe')}
+              {waiting > 0 && (
+                <span data-status="ending" className="st-soft rounded-full px-2 py-0.5 text-xs font-semibold">
+                  {t('cafe.waiting', { n: waiting })}
+                </span>
+              )}
             </Link>
           )}
           <Link

@@ -425,7 +425,7 @@ function DeviceDrinks({
   const { busy, run } = useAction();
   const products = useProducts();
   const productList = products.data ?? [];
-  const cart = useCart();
+  const cart = useCart(sessionId);
   const [voiding, setVoiding] = useState<{ id: string; name: string } | null>(null);
   const [reason, setReason] = useState('');
 

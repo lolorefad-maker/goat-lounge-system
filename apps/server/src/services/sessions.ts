@@ -17,6 +17,7 @@ import {
   currentDay,
   getBranch,
   getSession,
+  lockSession,
   loadBillingContext,
   loadSegments,
   requireOpenShift,
@@ -321,7 +322,7 @@ export async function voidSession(ctx: AppContext, actor: Actor, id: string, raw
   const input = voidSessionInput.parse(raw);
   return mutate(ctx, actor, async (tx, record) => {
     const now = ctx.clock.now();
-    const s = await getSession(tx, actor.branchId, id);
+    const s = await lockSession(tx, actor.branchId, id);
     if (s.status !== 'running' && s.status !== 'ended') throw new DomainError('session_closed', 'Session is already closed');
     const approvedBy = await resolveApproval(tx, actor, true, input.approvalPin, 'void session');
     const items = (await sessionItems(tx, id)).filter((i) => !i.voided);

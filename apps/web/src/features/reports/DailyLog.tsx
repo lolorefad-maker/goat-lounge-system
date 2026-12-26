@@ -64,7 +64,7 @@ export function DailyLog({ day, isOpenDay }: { day: string; isOpenDay: boolean }
         endedAt: s.endedAt,
         playedMs: bill?.playedMs ?? 0,
         timeCharge: (bill?.total ?? 0) - carried.time,
-        items: [],
+        items: s.items ?? [],
         itemsTotal: s.itemsTotal - carried.items,
         discount: 0,
         total: (bill?.total ?? 0) + s.itemsTotal - carried.time - carried.items,

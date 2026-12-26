@@ -37,7 +37,7 @@ export async function floorSnapshot(q: Q, branchId: string, now: number) {
 
   const items = ids.length
     ? await q
-        .select({ sessionId: orders.sessionId, qty: orderItems.qty, unitPrice: orderItems.unitPrice, voided: orderItems.voided })
+        .select({ sessionId: orders.sessionId, name: orderItems.name, qty: orderItems.qty, unitPrice: orderItems.unitPrice, voided: orderItems.voided })
         .from(orderItems)
         .innerJoin(orders, eq(orders.id, orderItems.orderId))
         .where(and(inArray(orders.sessionId, ids), eq(orders.status, 'open')))
@@ -150,6 +150,11 @@ export async function floorSnapshot(q: Q, branchId: string, now: number) {
         endedAt: s.endedAt?.getTime() ?? null,
         itemsCount: its.reduce((a, i) => a + i.qty, 0),
         itemsTotal: its.reduce((a, i) => a + i.qty * i.unitPrice, 0),
+        /** What was taken so far, by name (the ledger lists it for a device still open). */
+        items: [...its.reduce((m, i) => {
+          const cur = m.get(i.name) ?? { name: i.name, qty: 0, amount: 0 };
+          return m.set(i.name, { name: i.name, qty: cur.qty + i.qty, amount: cur.amount + i.qty * i.unitPrice });
+        }, new Map<string, { name: string; qty: number; amount: number }>()).values()],
         paid,
         paidByMethod,
         /** Already counted in an earlier day's income (it ran past that day's end) — for the ledger only. */

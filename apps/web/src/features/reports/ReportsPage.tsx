@@ -266,6 +266,55 @@ function DaySummary({ r }: { r: DayReport }) {
   );
 }
 
+/**
+ * The cafeteria's count: every product sold that day (all of them, not just the best sellers), then what
+ * devices still open have taken — those join the count when they are paid, and must not look missing.
+ */
+function CafeCount({ r }: { r: DayReport }) {
+  const { t } = useT();
+  const floor = useFloor();
+  const open = useMemo(() => {
+    const by = new Map<string, { name: string; qty: number; amount: number }>();
+    if (r.status !== 'open') return [];
+    for (const i of (floor.data?.sessions ?? []).flatMap((s) => s.items ?? [])) {
+      const cur = by.get(i.name) ?? { name: i.name, qty: 0, amount: 0 };
+      by.set(i.name, { name: i.name, qty: cur.qty + i.qty, amount: cur.amount + i.amount });
+    }
+    return [...by.values()].sort((a, b) => b.amount - a.amount);
+  }, [r.status, floor.data]);
+  const line = (key: string, p: { name: string; qty: number; amount: number }) => (
+    <Row key={key} label={<span><Num className="text-faint">{p.qty}×</Num> {p.name}</span>} value={<Money value={p.amount} />} />
+  );
+  const total = (label: string, list: { qty: number; amount: number }[]) => (
+    <Row
+      strong
+      label={<span>{label} · <Num>{list.reduce((a, p) => a + p.qty, 0)}</Num> {t('reports.pieces')}</span>}
+      value={<Money value={list.reduce((a, p) => a + p.amount, 0)} />}
+    />
+  );
+  return (
+    <>
+      <SectionTitle>{t('reports.products')}</SectionTitle>
+      {r.products.length === 0 ? (
+        <p className="text-sm text-faint">{t('reports.noData')}</p>
+      ) : (
+        <>
+          {r.products.map((p) => line(p.productId, p))}
+          <div className="my-2 h-px bg-line" />
+          {total(t('reports.soldPaid'), r.products)}
+        </>
+      )}
+      {open.length > 0 && (
+        <div className="mt-3 rounded-control bg-surface-2 px-3 py-2">
+          <div className="text-xs font-medium text-muted">{t('reports.onOpenDevices')}</div>
+          {open.map((p) => line(p.name, p))}
+          {total(t('common.total'), open)}
+        </div>
+      )}
+    </>
+  );
+}
+
 /** The rest of the Z report: busiest devices and best sellers up front; the rarely needed parts on request. */
 function ReportView({ r }: { r: DayReport }) {
   const { t, tk } = useT();
@@ -303,14 +352,7 @@ function ReportView({ r }: { r: DayReport }) {
         </Card>
 
         <Card className="p-5">
-          <SectionTitle>{t('reports.products')}</SectionTitle>
-          {r.products.length === 0 ? (
-            <p className="text-sm text-faint">{t('reports.noData')}</p>
-          ) : (
-            r.products.slice(0, 10).map((p) => (
-              <Row key={p.productId} label={<span><Num className="text-faint">{p.qty}×</Num> {p.name}</span>} value={<Money value={p.amount} />} />
-            ))
-          )}
+          <CafeCount r={r} />
           {r.voids.count > 0 && (
             <div className="mt-3 flex items-center justify-between rounded-control bg-danger/8 px-3 py-2 text-sm text-danger">
               <span>

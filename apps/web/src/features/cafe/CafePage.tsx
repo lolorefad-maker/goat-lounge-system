@@ -10,7 +10,7 @@ import { post } from '../../lib/api';
 import { useFmt } from '../../lib/format';
 import { useFloor, useProducts } from '../../lib/queries';
 import type { Product } from '../../lib/types';
-import { announceStock, CartLines, QuickProducts, useCart, type Cart, type StockLeft } from './products';
+import { announceStock, CartLines, COUNTER_CART, QuickProducts, useCart, type Cart, type StockLeft } from './products';
 
 /**
  * Cafeteria: drinks and snacks for someone who is not on a device, paid on the spot. Tap the items,
@@ -21,7 +21,7 @@ export function CafePage() {
   const f = useFmt();
   const floor = useFloor();
   const products = useProducts();
-  const cart = useCart();
+  const cart = useCart(COUNTER_CART);
   const [phoneOpen, setPhoneOpen] = useState(false);
 
   if (!floor.data || !products.data) {

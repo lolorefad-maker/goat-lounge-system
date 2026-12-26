@@ -1,27 +1,49 @@
 import { clsx } from 'clsx';
 import { Minus, Plus, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { toast } from 'sonner';
+import { create } from 'zustand';
 import { Button } from '../../components/ui/button';
+import { useAction } from '../../components/ui/feedback';
 import { Money, Num } from '../../components/ui/primitives';
 import { useT } from '../../i18n';
+import { post } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
+import { useProducts } from '../../lib/queries';
 import { onLiveEvent } from '../../lib/realtime';
 import type { Product } from '../../lib/types';
 import { hasPhoto, ProductPhoto, TilePhoto } from './ProductPhoto';
 
-export function useCart() {
-  const [lines, setLines] = useState<Map<string, number>>(new Map());
-  const add = useCallback((id: string, delta = 1) => {
-    setLines((prev) => {
-      const next = new Map(prev);
-      const q = (next.get(id) ?? 0) + delta;
-      if (q <= 0) next.delete(id);
-      else next.set(id, Math.min(99, q));
-      return next;
-    });
-  }, []);
-  const clear = useCallback(() => setLines(new Map()), []);
+type Lines = ReadonlyMap<string, number>;
+const NO_LINES: Lines = new Map();
+
+/**
+ * What was picked and not sent yet, kept outside the windows: closing one, or leaving the page, before
+ * pressing "add" must not lose the drinks without a word. One cart per device, one for the counter.
+ */
+const useCarts = create<{ carts: Record<string, Lines> }>(() => ({ carts: {} }));
+const setLines = (key: string, change: (prev: Lines) => Lines) => useCarts.setState((s) => ({ carts: { ...s.carts, [key]: change(s.carts[key] ?? NO_LINES) } }));
+
+export const COUNTER_CART = 'counter';
+
+export function useCart(cartKey?: string) {
+  const own = useId();
+  const key = cartKey ?? own;
+  const lines = useCarts((s) => s.carts[key] ?? NO_LINES);
+  const add = useCallback(
+    (id: string, delta = 1) =>
+      setLines(key, (prev) => {
+        const next = new Map(prev);
+        const q = (next.get(id) ?? 0) + delta;
+        if (q <= 0) next.delete(id);
+        else next.set(id, Math.min(99, q));
+        return next;
+      }),
+    [key],
+  );
+  const clear = useCallback(() => setLines(key, () => NO_LINES), [key]);
+  // A window's own cart (opening a device) ends with it.
+  useEffect(() => (cartKey ? undefined : clear), [cartKey, clear]);
   const items = useMemo(() => [...lines.entries()].map(([productId, qty]) => ({ productId, qty })), [lines]);
   return { lines, items, add, clear, count: items.reduce((s, i) => s + i.qty, 0) };
 }
@@ -211,5 +233,44 @@ export function CartLines({ cart, products }: { cart: Cart; products: Product[] 
         );
       })}
     </ul>
+  );
+}
+
+/** "3 items were picked but not added": put them on the device's account, or drop them. Nothing when none wait. */
+export function PendingDrinks({ sessionId, onDone }: { sessionId: string; onDone?: () => void }) {
+  const { t } = useT();
+  const cart = useCart(sessionId);
+  const products = useProducts();
+  const { busy, run } = useAction();
+  if (cart.count === 0) return null;
+  const list = products.data ?? [];
+  const add = async () => {
+    const res = await run(() => post<{ stock: StockLeft[] }>('/api/orders', { sessionId, items: cart.items }));
+    if (!res) return;
+    cart.clear();
+    announceStock(res.stock, t, t('cafe.sent'));
+    onDone?.();
+  };
+  return (
+    <div role="alert" data-status="ending" className="tint flex flex-col gap-2 rounded-card border p-3 text-sm">
+      <p className="font-semibold">{t('cafe.pending', { n: cart.count })}</p>
+      <p className="text-xs text-muted">{cart.items.map((i) => `${i.qty}× ${list.find((p) => p.id === i.productId)?.name ?? '—'}`).join('، ')}</p>
+      <div className="flex gap-2">
+        <Button variant="primary" size="md" block loading={busy} onClick={add}>
+          {t('cafe.pendingAdd')} · <Money value={cartTotal(cart, list)} />
+        </Button>
+        <Button
+          variant="ghost"
+          size="md"
+          disabled={busy}
+          onClick={() => {
+            cart.clear();
+            onDone?.();
+          }}
+        >
+          {t('cafe.pendingDrop')}
+        </Button>
+      </div>
+    </div>
   );
 }

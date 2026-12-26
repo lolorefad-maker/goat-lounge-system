@@ -19,7 +19,7 @@ import { newId } from '../lib/ids';
 import {
   currentDay,
   getBranch,
-  getSession,
+  lockSession,
   loadBillingContext,
   loadSegments,
   openShift,
@@ -287,7 +287,7 @@ export async function checkoutSession(ctx: AppContext, actor: Actor, sessionId: 
   const out = await mutate(ctx, actor, async (tx, record) => {
     const now = ctx.clock.now();
     const branch = await getBranch(tx, actor.branchId);
-    let s = await getSession(tx, branch.id, sessionId);
+    let s = await lockSession(tx, branch.id, sessionId);
     if (s.status !== 'running' && s.status !== 'ended') throw new DomainError('session_closed', 'Session is already closed');
 
     // "End & pay" in one step.

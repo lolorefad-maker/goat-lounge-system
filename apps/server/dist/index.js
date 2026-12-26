@@ -1369,6 +1369,11 @@ async function getSession(q, branchId, id) {
   if (!s) throw notFound("session");
   return s;
 }
+async function lockSession(tx, branchId, id) {
+  const [s] = await tx.select().from(sessions).where(and(eq(sessions.id, id), eq(sessions.branchId, branchId))).for("update");
+  if (!s) throw notFound("session");
+  return s;
+}
 async function currentDay(q, branch, now) {
   const [open] = await q.select({ day: businessDays.day }).from(businessDays).where(and(eq(businessDays.branchId, branch.id), eq(businessDays.status, "open")));
   if (open) return open.day;
@@ -2540,8 +2545,7 @@ async function createOrder(ctx2, actor, raw) {
     const now = ctx2.clock.now();
     const branch = await getBranch(tx, actor.branchId);
     if (input.sessionId) {
-      const [s] = await tx.select({ status: sessions.status }).from(sessions).where(and10(eq10(sessions.id, input.sessionId), eq10(sessions.branchId, branch.id)));
-      if (!s) throw notFound("session");
+      const s = await lockSession(tx, branch.id, input.sessionId);
       if (s.status !== "running" && s.status !== "ended") throw new DomainError("session_closed", "Session is already closed");
     }
     return insertOrder(tx, record, branch, actor, input, now);
@@ -2896,7 +2900,7 @@ async function voidSession(ctx2, actor, id, raw) {
   const input = voidSessionInput.parse(raw);
   return mutate(ctx2, actor, async (tx, record) => {
     const now = ctx2.clock.now();
-    const s = await getSession(tx, actor.branchId, id);
+    const s = await lockSession(tx, actor.branchId, id);
     if (s.status !== "running" && s.status !== "ended") throw new DomainError("session_closed", "Session is already closed");
     const approvedBy = await resolveApproval(tx, actor, true, input.approvalPin, "void session");
     const items = (await sessionItems(tx, id)).filter((i) => !i.voided);
@@ -3180,7 +3184,7 @@ async function checkoutSession(ctx2, actor, sessionId, raw) {
   const out = await mutate(ctx2, actor, async (tx, record) => {
     const now = ctx2.clock.now();
     const branch = await getBranch(tx, actor.branchId);
-    let s = await getSession(tx, branch.id, sessionId);
+    let s = await lockSession(tx, branch.id, sessionId);
     if (s.status !== "running" && s.status !== "ended") throw new DomainError("session_closed", "Session is already closed");
     if (s.status === "running") {
       const end = payMoment((await loadSegments(tx, [s.id])).get(s.id) ?? [], now, input.at);
@@ -3722,7 +3726,7 @@ async function floorSnapshot(q, branchId, now) {
   const ids = live.map((s) => s.id);
   const segs = await loadSegments(q, ids);
   const carried = await carriedSoFar(q, ids);
-  const items = ids.length ? await q.select({ sessionId: orders.sessionId, qty: orderItems.qty, unitPrice: orderItems.unitPrice, voided: orderItems.voided }).from(orderItems).innerJoin(orders, eq14(orders.id, orderItems.orderId)).where(and14(inArray10(orders.sessionId, ids), eq14(orders.status, "open"))) : [];
+  const items = ids.length ? await q.select({ sessionId: orders.sessionId, name: orderItems.name, qty: orderItems.qty, unitPrice: orderItems.unitPrice, voided: orderItems.voided }).from(orderItems).innerJoin(orders, eq14(orders.id, orderItems.orderId)).where(and14(inArray10(orders.sessionId, ids), eq14(orders.status, "open"))) : [];
   const custIds = [...new Set(live.map((s) => s.customerId).filter((x) => !!x))];
   const custRows = custIds.length ? await q.select({ id: customers.id, name: customers.name, phone: customers.phone }).from(customers).where(inArray10(customers.id, custIds)) : [];
   const custOf = new Map(custRows.map((c) => [c.id, c]));
@@ -3810,6 +3814,11 @@ async function floorSnapshot(q, branchId, now) {
         endedAt: s.endedAt?.getTime() ?? null,
         itemsCount: its.reduce((a, i) => a + i.qty, 0),
         itemsTotal: its.reduce((a, i) => a + i.qty * i.unitPrice, 0),
+        /** What was taken so far, by name (the ledger lists it for a device still open). */
+        items: [...its.reduce((m, i) => {
+          const cur = m.get(i.name) ?? { name: i.name, qty: 0, amount: 0 };
+          return m.set(i.name, { name: i.name, qty: cur.qty + i.qty, amount: cur.amount + i.qty * i.unitPrice });
+        }, /* @__PURE__ */ new Map()).values()],
         paid,
         paidByMethod,
         /** Already counted in an earlier day's income (it ran past that day's end) — for the ledger only. */

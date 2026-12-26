@@ -15,6 +15,7 @@ import { ForgetButton } from '../floor/ForgetSession';
 import { useShownName } from '../floor/shownName';
 import { useFloor, useSessionBill } from '../../lib/queries';
 import type { Bill } from '../../lib/types';
+import { PendingDrinks, useCart } from '../cafe/products';
 import { PhoneField } from '../rewards/PhoneField';
 import { WhatsAppButton } from '../rewards/WhatsAppButton';
 
@@ -100,6 +101,8 @@ function CheckoutInner({ sessionId, onClose }: { sessionId: string; onClose: () 
     [data, discount, settings],
   );
 
+  /** Drinks picked for this device but never added: settled first, or the bill goes out without them. */
+  const pending = useCart(sessionId).count > 0;
   const due = totals?.due ?? 0;
   const receivedMinor = received ? parseMoney(received, f.decimals) : null;
   const change = method === 'cash' && due > 0 && receivedMinor != null ? receivedMinor - due : null;
@@ -219,9 +222,10 @@ function CheckoutInner({ sessionId, onClose }: { sessionId: string; onClose: () 
               <TriangleAlert className="size-4 shrink-0" /> {error}
             </div>
           )}
+          <PendingDrinks sessionId={sessionId} />
           <div className="flex gap-2">
           {can.manageSessions(role) && data?.paid === 0 && <ForgetButton size="xl" sessionId={sessionId} stationName={stationName ?? ''} onDone={onClose} />}
-          <Button variant={due < 0 ? 'danger' : 'primary'} size="xl" block loading={busy} disabled={!totals || (askPhone && phone.trim() !== '' && !phoneOk)} onClick={confirm}>
+          <Button variant={due < 0 ? 'danger' : 'primary'} size="xl" block loading={busy} disabled={!totals || pending || (askPhone && phone.trim() !== '' && !phoneOk)} onClick={confirm}>
             {due < 0 ? t('checkout.confirmRefund') : t('checkout.confirm')}
             {totals && due !== 0 && (
               <span className="ms-1">
