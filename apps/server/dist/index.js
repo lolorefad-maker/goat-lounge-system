@@ -677,7 +677,7 @@ var PRODUCT_IMAGES = [
 ];
 
 // src/app.ts
-import { and as and21, desc as desc5, eq as eq21, inArray as inArray15, isNull as isNull10, or as or4, sql as sql8 } from "drizzle-orm";
+import { and as and21, desc as desc5, eq as eq21, inArray as inArray15, isNull as isNull10, or as or4, sql as sql9 } from "drizzle-orm";
 import Fastify from "fastify";
 import { z as z19, ZodError } from "zod";
 
@@ -1591,7 +1591,7 @@ function pushPoints(ctx2, p) {
 }
 
 // src/services/checkout.ts
-import { and as and12, desc as desc3, eq as eq12, inArray as inArray8, isNull as isNull5, lt as lt4, or as or2, sql as sql4 } from "drizzle-orm";
+import { and as and12, desc as desc3, eq as eq12, inArray as inArray8, isNull as isNull5, lt as lt4, or as or2, sql as sql5 } from "drizzle-orm";
 import { z as z11 } from "zod";
 
 // src/services/stations.ts
@@ -1913,7 +1913,7 @@ async function sweepCharged(ctx2, branchId) {
 }
 
 // src/services/days.ts
-import { and as and9, eq as eq9, gte as gte2, inArray as inArray6, lt as lt3 } from "drizzle-orm";
+import { and as and9, eq as eq9, gte as gte2, inArray as inArray6, lt as lt3, sql as sql3 } from "drizzle-orm";
 import { DateTime as DateTime3 } from "luxon";
 import { z as z8 } from "zod";
 
@@ -2415,6 +2415,8 @@ async function shiftsOfDay(q, dayShifts) {
   }));
 }
 var nextDay = (day) => DateTime3.fromISO(day).plus({ days: 1 }).toISODate();
+var laterDay = (candidate, day) => candidate > day ? candidate : nextDay(day);
+var dayAfterClose = (branch, day, now) => laterDay(businessDayOf(now, branch.timezone, "00:00"), day);
 async function closeAndRoll(ctx2, actor, opts) {
   return mutate(ctx2, actor, (tx, record) => closeDayTx(tx, record, ctx2, actor, opts));
 }
@@ -2441,8 +2443,7 @@ async function closeDayTx(tx, record, ctx2, actor, opts) {
     }
     const asOf = opts.auto ? Math.min(now, businessDayRange(day, branch.timezone, branch.settings.day.cutoff).end) : now;
     if (branch.settings.day.autoCloseDay) await carryOpenSessions(tx, branch, day, asOf);
-    const clockDay = businessDayOf(now, branch.timezone, branch.settings.day.cutoff);
-    const next = clockDay > day ? clockDay : nextDay(day);
+    const next = opts.auto ? laterDay(businessDayOf(now, branch.timezone, branch.settings.day.cutoff), day) : dayAfterClose(branch, day, now);
     const rolled = opts.auto ? await rollShiftAtDayEnd(tx, record, branch.id, next, now) : null;
     await tx.update(businessDays).set({ status: "closed", closedAt: new Date(now), closedBy: actor.id, auto: opts.auto }).where(and9(eq9(businessDays.branchId, branch.id), eq9(businessDays.day, day)));
     const report = await buildDayReport(tx, branch, day, now);
@@ -2482,11 +2483,33 @@ async function resetLedger(ctx2, actor, raw) {
       await tx.update(shifts).set({ status: "closed", closedAt: new Date(now), closedBy: actor.id, expectedCash: summary.expectedCash, countedCash: null, variance: null }).where(and9(eq9(shifts.id, s.id), eq9(shifts.status, "open")));
     }
     await tx.update(businessDays).set({ status: "closed", closedAt: new Date(now), closedBy: actor.id, archived: true }).where(eq9(businessDays.branchId, branch.id));
-    const clockDay = businessDayOf(now, branch.timezone, branch.settings.day.cutoff);
-    const next = clockDay > day ? clockDay : nextDay(day);
+    const next = dayAfterClose(branch, day, now);
     await tx.insert(businessDays).values({ id: newId(), branchId: branch.id, day: next, status: "open", openedAt: new Date(now) });
     await record({ type: "ledger.reset", entity: "day", payload: { throughDay: day, next, shiftClosed: !!s } });
     return { throughDay: day, next };
+  });
+}
+var redateDayInput = z8.object({ day: z8.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((d) => DateTime3.fromISO(d).isValid) });
+async function redateDay(ctx2, actor, raw) {
+  const { day: to } = redateDayInput.parse(raw);
+  if (actor.role !== "owner") throw new DomainError("owner_only", "Only the owner can change the date of the day");
+  return mutate(ctx2, actor, async (tx, record) => {
+    await tx.execute(sql3`lock table ${businessDays} in access exclusive mode`);
+    const branch = await getBranch(tx, actor.branchId);
+    const now = ctx2.clock.now();
+    const from = await currentDay(tx, branch, now);
+    if (from === to) return { from, to };
+    const rows = await tx.select({ day: businessDays.day }).from(businessDays).where(eq9(businessDays.branchId, branch.id));
+    if (rows.some((r) => r.day !== from && r.day >= to)) throw new DomainError("day_taken", "There is already a day with this date or a later one");
+    if (to > nextDay(businessDayOf(now, branch.timezone, "00:00"))) throw new DomainError("day_in_future", "This date has not come yet");
+    for (const t of [bills, payments, shifts, cashWithdrawals, stockMovements, dayCarries]) {
+      await tx.update(t).set({ businessDay: to }).where(and9(eq9(t.branchId, branch.id), eq9(t.businessDay, from)));
+    }
+    await tx.update(rewards).set({ earnedDay: to }).where(and9(eq9(rewards.branchId, branch.id), eq9(rewards.earnedDay, from)));
+    await tx.update(stations).set({ priceAsDay: to }).where(and9(eq9(stations.branchId, branch.id), eq9(stations.priceAsDay, from)));
+    await tx.update(businessDays).set({ day: to }).where(and9(eq9(businessDays.branchId, branch.id), eq9(businessDays.day, from)));
+    await record({ type: "day.redated", entity: "day", payload: { from, to } });
+    return { from, to };
   });
 }
 async function closeDay(ctx2, actor, raw) {
@@ -2525,7 +2548,7 @@ async function listDays(q, branchId) {
 }
 
 // src/services/orders.ts
-import { and as and10, eq as eq10, inArray as inArray7, sql as sql3 } from "drizzle-orm";
+import { and as and10, eq as eq10, inArray as inArray7, sql as sql4 } from "drizzle-orm";
 import { z as z9 } from "zod";
 var createOrderInput = z9.object({
   /** null/absent → walk-in (counter) order. */
@@ -2581,7 +2604,7 @@ async function insertOrder(tx, record, branch, actor, input, now) {
   for (const it of input.items) {
     const p = byId.get(it.productId);
     if (!p.trackStock) continue;
-    const [left] = await tx.update(products).set({ stockQty: sql3`${products.stockQty} - ${it.qty}` }).where(eq10(products.id, p.id)).returning({ qty: products.stockQty });
+    const [left] = await tx.update(products).set({ stockQty: sql4`${products.stockQty} - ${it.qty}` }).where(eq10(products.id, p.id)).returning({ qty: products.stockQty });
     stock.set(p.id, { productId: p.id, name: p.name, left: left?.qty ?? 0, lowAt: p.lowStockAt });
     await tx.insert(stockMovements).values({
       id: newId(),
@@ -2627,7 +2650,7 @@ async function voidItems(tx, record, branch, actor, items, o) {
     await tx.update(orderItems).set({ voided: true, voidReason: o.reason, voidedBy: actor.id, voidedAt: new Date(o.now) }).where(eq10(orderItems.id, item.id));
     const [p] = await tx.select().from(products).where(eq10(products.id, item.productId));
     if (p?.trackStock) {
-      await tx.update(products).set({ stockQty: sql3`${products.stockQty} + ${item.qty}` }).where(eq10(products.id, p.id));
+      await tx.update(products).set({ stockQty: sql4`${products.stockQty} + ${item.qty}` }).where(eq10(products.id, p.id));
       await tx.insert(stockMovements).values({
         id: newId(),
         branchId: branch.id,
@@ -3091,7 +3114,7 @@ async function finalize(tx, record, ctx2, actor, branch, args) {
   validatePayments(totals.due, args.payments);
   const shift = args.payments.length > 0 ? await requireOpenShift(tx, branch.id, actor.id, now) : await openShift(tx, branch.id);
   const day = await currentDay(tx, branch, now);
-  const [seq] = await tx.update(branches).set({ billSeq: sql4`${branches.billSeq} + 1` }).where(eq12(branches.id, branch.id)).returning({ number: branches.billSeq });
+  const [seq] = await tx.update(branches).set({ billSeq: sql5`${branches.billSeq} + 1` }).where(eq12(branches.id, branch.id)).returning({ number: branches.billSeq });
   const billId = newId();
   await tx.insert(bills).values({
     id: billId,
@@ -3137,7 +3160,7 @@ async function finalize(tx, record, ctx2, actor, branch, args) {
   if (rows.length) await tx.insert(payments).values(rows);
   const lateCash = lateParts.filter((p) => p.method === "cash").reduce((a, p) => a + p.amount, 0);
   if (args.late && lateCash > 0) {
-    await tx.update(shifts).set({ expectedCash: sql4`coalesce(${shifts.expectedCash}, 0) + ${lateCash}` }).where(eq12(shifts.id, args.late.shiftId));
+    await tx.update(shifts).set({ expectedCash: sql5`coalesce(${shifts.expectedCash}, 0) + ${lateCash}` }).where(eq12(shifts.id, args.late.shiftId));
   }
   if (args.sessionId) {
     const conds = [eq12(payments.sessionId, args.sessionId)];
@@ -3331,7 +3354,7 @@ async function voidBill(ctx2, actor, id, raw) {
     const byShift = /* @__PURE__ */ new Map();
     for (const p of back) if (p.shiftId && p.method === "cash") byShift.set(p.shiftId, (byShift.get(p.shiftId) ?? 0) + p.amount);
     for (const [shiftId, cash] of byShift) {
-      await tx.update(shifts).set({ expectedCash: sql4`${shifts.expectedCash} - ${cash}` }).where(and12(eq12(shifts.id, shiftId), eq12(shifts.status, "closed"), sql4`${shifts.expectedCash} is not null`));
+      await tx.update(shifts).set({ expectedCash: sql5`${shifts.expectedCash} - ${cash}` }).where(and12(eq12(shifts.id, shiftId), eq12(shifts.status, "closed"), sql5`${shifts.expectedCash} is not null`));
     }
     const [dayRow] = await tx.select().from(businessDays).where(and12(eq12(businessDays.branchId, branch.id), eq12(businessDays.day, bill.businessDay)));
     if (dayRow?.status === "closed" && dayRow.report) {
@@ -3354,7 +3377,7 @@ async function voidBill(ctx2, actor, id, raw) {
 import { and as and14, eq as eq14, gte as gte3, inArray as inArray10, lt as lt5 } from "drizzle-orm";
 
 // src/services/settings.ts
-import { and as and13, asc as asc7, eq as eq13, inArray as inArray9, isNotNull, isNull as isNull6, or as or3, sql as sql5 } from "drizzle-orm";
+import { and as and13, asc as asc7, eq as eq13, inArray as inArray9, isNotNull, isNull as isNull6, or as or3, sql as sql6 } from "drizzle-orm";
 import { z as z12 } from "zod";
 var branchInput = z12.object({
   name: z12.string().trim().min(1).max(80).optional(),
@@ -3424,7 +3447,7 @@ async function saveStation(ctx2, actor, id, raw) {
   return mutate(ctx2, actor, async (tx, record) => {
     const now = new Date(ctx2.clock.now());
     if (input.name) {
-      const same = await tx.select({ id: stations.id }).from(stations).where(and13(eq13(stations.branchId, actor.branchId), isNull6(stations.archivedAt), sql5`lower(${stations.name}) = lower(${input.name})`));
+      const same = await tx.select({ id: stations.id }).from(stations).where(and13(eq13(stations.branchId, actor.branchId), isNull6(stations.archivedAt), sql6`lower(${stations.name}) = lower(${input.name})`));
       if (same.some((s) => s.id !== id)) throw new DomainError("name_taken", "Another station already has this name");
     }
     if (id) {
@@ -3625,7 +3648,7 @@ async function saveProduct(ctx2, actor, id, raw) {
     const now = new Date(ctx2.clock.now());
     const name = raw?.name;
     if (typeof name === "string" && name.trim()) {
-      const same = await tx.select({ id: products.id }).from(products).where(and13(eq13(products.branchId, actor.branchId), isNull6(products.archivedAt), sql5`lower(${products.name}) = lower(${name.trim()})`));
+      const same = await tx.select({ id: products.id }).from(products).where(and13(eq13(products.branchId, actor.branchId), isNull6(products.archivedAt), sql6`lower(${products.name}) = lower(${name.trim()})`));
       if (same.some((p) => p.id !== id)) throw new DomainError("name_taken", "Another product already has this name");
     }
     const branch = await getBranch(tx, actor.branchId);
@@ -3837,7 +3860,7 @@ async function floorSnapshot(q, branchId, now) {
 }
 
 // src/services/manualEntry.ts
-import { and as and15, eq as eq15, gte as gte4, sql as sql6 } from "drizzle-orm";
+import { and as and15, eq as eq15, gte as gte4, sql as sql7 } from "drizzle-orm";
 import { DateTime as DateTime4 } from "luxon";
 import { z as z13 } from "zod";
 var manualEntryInput = z13.object({
@@ -3896,7 +3919,7 @@ async function insertManualBill(tx, branch, now, actorId, entry) {
   }
   const shift = entry.day === openDay ? await openShift(tx, branch.id) : null;
   const stationId = await matchStationId(tx, branch.id, entry.stationName);
-  const [seq] = await tx.update(branches).set({ billSeq: sql6`${branches.billSeq} + 1` }).where(eq15(branches.id, branch.id)).returning({ number: branches.billSeq });
+  const [seq] = await tx.update(branches).set({ billSeq: sql7`${branches.billSeq} + 1` }).where(eq15(branches.id, branch.id)).returning({ number: branches.billSeq });
   const playedMs = entry.durationMinutes * 60 * 1e3;
   const billId = newId();
   await tx.insert(bills).values({
@@ -4328,7 +4351,7 @@ async function updateCustomer(ctx2, actor, id, raw) {
 }
 
 // src/services/stock.ts
-import { and as and18, asc as asc9, desc as desc4, eq as eq18, inArray as inArray13, isNull as isNull8, sql as sql7 } from "drizzle-orm";
+import { and as and18, asc as asc9, desc as desc4, eq as eq18, inArray as inArray13, isNull as isNull8, sql as sql8 } from "drizzle-orm";
 import { z as z16 } from "zod";
 var receiveLine = z16.object({
   /** An existing product… */
@@ -4362,7 +4385,7 @@ async function receiveStock(ctx2, actor, raw) {
     for (const line of input.lines) {
       let productId = line.productId ?? null;
       if (!productId) {
-        const [same] = await tx.select({ id: products.id }).from(products).where(and18(eq18(products.branchId, branch.id), isNull8(products.archivedAt), sql7`lower(${products.name}) = lower(${line.newProduct.name})`));
+        const [same] = await tx.select({ id: products.id }).from(products).where(and18(eq18(products.branchId, branch.id), isNull8(products.archivedAt), sql8`lower(${products.name}) = lower(${line.newProduct.name})`));
         if (same) throw new DomainError("name_taken", "A product with this name already exists \u2014 pick it from the list");
         productId = newId();
         await tx.insert(products).values({
@@ -4382,7 +4405,7 @@ async function receiveStock(ctx2, actor, raw) {
       if (!p) throw notFound("product");
       const added = line.cartons * line.packSize;
       const [{ stockQty } = { stockQty: 0 }] = await tx.update(products).set({
-        stockQty: p.trackStock ? sql7`${products.stockQty} + ${added}` : added,
+        stockQty: p.trackStock ? sql8`${products.stockQty} + ${added}` : added,
         trackStock: true,
         active: true,
         packSize: line.packSize,
@@ -4814,7 +4837,7 @@ async function buildApp(ctx2) {
     const [b] = await ctx2.db.select({ orgId: branches.orgId }).from(branches).where(eq21(branches.id, branchId));
     if (!b) throw notFound("branch");
     const staff = await ctx2.db.select({ id: users.id, name: users.name, role: users.role }).from(users).where(and21(eq21(users.orgId, b.orgId), eq21(users.active, true), or4(isNull10(users.branchId), eq21(users.branchId, branchId)))).orderBy(users.name);
-    const open = await ctx2.db.select({ by: sessions.createdBy, n: sql8`count(*)::int` }).from(sessions).where(and21(eq21(sessions.branchId, branchId), eq21(sessions.status, "running"))).groupBy(sessions.createdBy);
+    const open = await ctx2.db.select({ by: sessions.createdBy, n: sql9`count(*)::int` }).from(sessions).where(and21(eq21(sessions.branchId, branchId), eq21(sessions.status, "running"))).groupBy(sessions.createdBy);
     const openOf = new Map(open.map((r) => [r.by, Number(r.n)]));
     return staff.map((u) => ({ ...u, openDevices: openOf.get(u.id) ?? 0 }));
   });
@@ -4916,6 +4939,7 @@ async function buildApp(ctx2) {
   );
   app2.post("/api/ledger/reset", route("settings.manage", async (req, actor) => resetLedger(ctx2, actor, req.body)));
   app2.post("/api/ledger/manual-entry", route("reports.view", async (req, actor) => addManualEntry(ctx2, actor, req.body)));
+  app2.post("/api/days/redate", route("settings.manage", async (req, actor) => redateDay(ctx2, actor, req.body)));
   app2.post("/api/days/close", route("day.close", async (req, actor) => closeDay(ctx2, actor, req.body)));
   const dayQuery = z19.object({ day: z19.string().regex(/^\d{4}-\d{2}-\d{2}$/) });
   app2.get(

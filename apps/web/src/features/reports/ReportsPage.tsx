@@ -161,6 +161,7 @@ function DailyTab({
             {r.status === 'open' ? t('reports.open') : r.auto ? t('reports.autoClosed') : t('reports.closed')}
           </span>
         )}
+        {r?.status === 'open' && role === 'owner' && <RedateDay day={r.day} />}
         {r && r.status !== 'open' && (
           <Button variant="ghost" size="sm" onClick={() => onDay(null)}>
             {t('common.today')}
@@ -454,6 +455,39 @@ function ReportView({ r }: { r: DayReport }) {
         {tk('status', r.status === 'open' ? 'active' : 'ended')} · {f.dateTime(r.generatedAt)}
       </p>
     </div>
+  );
+}
+
+/** Owner only: the open day carries the wrong date. Moves it, with everything booked on it, to the right one. */
+function RedateDay({ day }: { day: string }) {
+  const { t } = useT();
+  const { busy, run } = useAction();
+  const [to, setTo] = useState<string | null>(null);
+  const save = async () => {
+    if (await run(() => post('/api/days/redate', { day: to }), { success: t('ledger.redateDone') })) setTo(null);
+  };
+  return (
+    <>
+      <Button variant="ghost" size="sm" icon={<CalendarDays className="size-4" />} onClick={() => setTo(day)}>
+        {t('ledger.redate')}
+      </Button>
+      <Modal
+        open={to !== null}
+        onOpenChange={(o) => !o && setTo(null)}
+        title={t('ledger.redateTitle')}
+        size="sm"
+        footer={
+          <Button variant="primary" size="lg" block loading={busy} disabled={!to || to === day} onClick={save}>
+            {t('common.save')}
+          </Button>
+        }
+      >
+        <div className="flex flex-col gap-3">
+          <p className="text-sm leading-relaxed text-muted">{t('ledger.redateBody')}</p>
+          <Input type="date" value={to ?? ''} onChange={(e) => setTo(e.target.value)} aria-label={t('ledger.redateTitle')} />
+        </div>
+      </Modal>
+    </>
   );
 }
 

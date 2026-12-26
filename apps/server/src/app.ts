@@ -25,7 +25,7 @@ import {
 import { HttpError, notFound, unauthorized } from './lib/errors';
 import { checkoutSession, counterSale, getBill, voidBill } from './services/checkout';
 import { getBranch, getSession } from './services/common';
-import { closeDay, dayReport, endShiftAndDay, listDays, resetLedger } from './services/days';
+import { closeDay, dayReport, endShiftAndDay, listDays, redateDay, resetLedger } from './services/days';
 import { floorSnapshot } from './services/floor';
 import { monthReport, rangeReport, sessionsLog } from './services/ledger';
 import { addManualEntry } from './services/manualEntry';
@@ -339,6 +339,7 @@ export async function buildApp(ctx: AppContext) {
   );
   app.post('/api/ledger/reset', route('settings.manage', async (req, actor) => resetLedger(ctx, actor, req.body)));
   app.post('/api/ledger/manual-entry', route('reports.view', async (req, actor) => addManualEntry(ctx, actor, req.body)));
+  app.post('/api/days/redate', route('settings.manage', async (req, actor) => redateDay(ctx, actor, req.body)));
   app.post('/api/days/close', route('day.close', async (req, actor) => closeDay(ctx, actor, req.body)));
 
   // ------------------------------------------------------------------ ledger (daily / monthly)

@@ -6,7 +6,7 @@ import {
   type DayReport,
   type TimeBill,
 } from '@lounge/core';
-import { and, eq, gte, inArray, lt } from 'drizzle-orm';
+import { and, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 import { DateTime } from 'luxon';
 import { z } from 'zod';
 import { mutate, type AppContext, type Record_ } from '../context';
@@ -14,12 +14,15 @@ import type { Q, Tx } from '../db';
 import {
   bills,
   businessDays,
+  cashWithdrawals,
+  dayCarries,
   events,
   orderItems,
   orders,
   payments,
   products,
   reservations,
+  rewards,
   sessions,
   shifts,
   stations,
@@ -283,6 +286,15 @@ async function shiftsOfDay(q: Q, dayShifts: (typeof shifts.$inferSelect)[]): Pro
 }
 
 const nextDay = (day: string) => DateTime.fromISO(day).plus({ days: 1 }).toISODate()!;
+/** `candidate`, or the day after `day` when it is not later than it. */
+const laterDay = (candidate: string, day: string) => (candidate > day ? candidate : nextDay(day));
+
+/**
+ * The day that opens when one is ended by hand. The night is over, so it is named after the calendar date
+ * even before the cutoff: ended on Friday at 3:30 am, what comes next is Friday — not "still Thursday",
+ * which also left every following day one behind.
+ */
+const dayAfterClose = (branch: Branch, day: string, now: number) => laterDay(businessDayOf(now, branch.timezone, '00:00'), day);
 
 type CloseOpts = { auto: boolean; counts: { productId: string; countedQty: number }[]; shift?: { countedCash: number; note?: string | null } | null };
 
@@ -322,8 +334,7 @@ async function closeDayTx(tx: Tx, record: Record_, ctx: AppContext, actor: Actor
     // (Only the old midnight mode splits a session between two days.)
     if (branch.settings.day.autoCloseDay) await carryOpenSessions(tx, branch, day, asOf);
 
-    const clockDay = businessDayOf(now, branch.timezone, branch.settings.day.cutoff);
-    const next = clockDay > day ? clockDay : nextDay(day);
+    const next = opts.auto ? laterDay(businessDayOf(now, branch.timezone, branch.settings.day.cutoff), day) : dayAfterClose(branch, day, now);
     // Midnight with the drawer open: close it uncounted and carry its cash into a new shift.
     const rolled = opts.auto ? await rollShiftAtDayEnd(tx, record, branch.id, next, now) : null;
 
@@ -393,11 +404,41 @@ export async function resetLedger(ctx: AppContext, actor: Actor, raw: unknown) {
       .update(businessDays)
       .set({ status: 'closed', closedAt: new Date(now), closedBy: actor.id, archived: true })
       .where(eq(businessDays.branchId, branch.id));
-    const clockDay = businessDayOf(now, branch.timezone, branch.settings.day.cutoff);
-    const next = clockDay > day ? clockDay : nextDay(day);
+    const next = dayAfterClose(branch, day, now);
     await tx.insert(businessDays).values({ id: newId(), branchId: branch.id, day: next, status: 'open', openedAt: new Date(now) });
     await record({ type: 'ledger.reset', entity: 'day', payload: { throughDay: day, next, shiftClosed: !!s } });
     return { throughDay: day, next };
+  });
+}
+
+export const redateDayInput = z.object({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((d) => DateTime.fromISO(d).isValid) });
+
+/**
+ * The open day carries the wrong date (owner): it and everything booked on it move to the right one.
+ * Only the date changes, no amount. The new date must be free and come after every earlier day.
+ */
+export async function redateDay(ctx: AppContext, actor: Actor, raw: unknown) {
+  const { day: to } = redateDayInput.parse(raw);
+  if (actor.role !== 'owner') throw new DomainError('owner_only', 'Only the owner can change the date of the day');
+  return mutate(ctx, actor, async (tx, record) => {
+    // Every sale reads the open day first: wait for those under way, and hold new ones until the date is changed.
+    await tx.execute(sql`lock table ${businessDays} in access exclusive mode`);
+    const branch = await getBranch(tx, actor.branchId);
+    const now = ctx.clock.now();
+    const from = await currentDay(tx, branch, now);
+    if (from === to) return { from, to };
+    const rows = await tx.select({ day: businessDays.day }).from(businessDays).where(eq(businessDays.branchId, branch.id));
+    if (rows.some((r) => r.day !== from && r.day >= to)) throw new DomainError('day_taken', 'There is already a day with this date or a later one');
+    if (to > nextDay(businessDayOf(now, branch.timezone, '00:00'))) throw new DomainError('day_in_future', 'This date has not come yet');
+    for (const t of [bills, payments, shifts, cashWithdrawals, stockMovements, dayCarries]) {
+      await tx.update(t).set({ businessDay: to }).where(and(eq(t.branchId, branch.id), eq(t.businessDay, from)));
+    }
+    await tx.update(rewards).set({ earnedDay: to }).where(and(eq(rewards.branchId, branch.id), eq(rewards.earnedDay, from)));
+    // Names typed on the floor belong to the open day: they stay.
+    await tx.update(stations).set({ priceAsDay: to }).where(and(eq(stations.branchId, branch.id), eq(stations.priceAsDay, from)));
+    await tx.update(businessDays).set({ day: to }).where(and(eq(businessDays.branchId, branch.id), eq(businessDays.day, from)));
+    await record({ type: 'day.redated', entity: 'day', payload: { from, to } });
+    return { from, to };
   });
 }
 

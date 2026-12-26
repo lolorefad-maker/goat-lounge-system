@@ -100,6 +100,12 @@ export function FloorSheetView({
   const todayNames = useSheetNames((st) => (search.trim() && st.day === floor.day ? st.names : NO_NAMES));
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'free' | 'ending' | 'overtime'>('all');
 
+  // The owner corrected the date of the open day: the names typed here are still today's (the server kept them).
+  useEffect(() => {
+    const st = useSheetNames.getState();
+    if (st.day && st.day !== floor.day && floor.stations.some((s) => s.typedName && st.names[s.id]?.trim() === s.typedName)) useSheetNames.setState({ day: floor.day });
+  }, [floor.day, floor.stations]);
+
   const [startModalStation, setStartModalStation] = useState<{ station: Station; defaultMode: string } | null>(null);
 
   // Modals state
