@@ -2489,25 +2489,33 @@ async function resetLedger(ctx2, actor, raw) {
     return { throughDay: day, next };
   });
 }
-var redateDayInput = z8.object({ day: z8.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((d) => DateTime3.fromISO(d).isValid) });
+var isoDay = z8.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((d) => DateTime3.fromISO(d).isValid);
+var redateDayInput = z8.object({
+  day: isoDay,
+  /** The day to move; without it, the open one. */
+  from: isoDay.optional()
+});
 async function redateDay(ctx2, actor, raw) {
-  const { day: to } = redateDayInput.parse(raw);
+  const { day: to, from: asked } = redateDayInput.parse(raw);
   if (actor.role !== "owner") throw new DomainError("owner_only", "Only the owner can change the date of the day");
   return mutate(ctx2, actor, async (tx, record) => {
     await tx.execute(sql3`lock table ${businessDays} in access exclusive mode`);
     const branch = await getBranch(tx, actor.branchId);
     const now = ctx2.clock.now();
-    const from = await currentDay(tx, branch, now);
+    const from = asked ?? await currentDay(tx, branch, now);
     if (from === to) return { from, to };
-    const rows = await tx.select({ day: businessDays.day }).from(businessDays).where(eq9(businessDays.branchId, branch.id));
-    if (rows.some((r) => r.day !== from && r.day >= to)) throw new DomainError("day_taken", "There is already a day with this date or a later one");
+    const rows = await tx.select().from(businessDays).where(eq9(businessDays.branchId, branch.id));
+    const row = rows.find((r) => r.day === from && !r.archived);
+    if (!row) throw notFound("business day");
+    const [lo, hi] = from < to ? [from, to] : [to, from];
+    if (rows.some((r) => r.day !== from && r.day >= lo && r.day <= hi)) throw new DomainError("day_taken", "There is another day on this date or between the two");
     if (to > nextDay(businessDayOf(now, branch.timezone, "00:00"))) throw new DomainError("day_in_future", "This date has not come yet");
     for (const t of [bills, payments, shifts, cashWithdrawals, stockMovements, dayCarries]) {
       await tx.update(t).set({ businessDay: to }).where(and9(eq9(t.branchId, branch.id), eq9(t.businessDay, from)));
     }
     await tx.update(rewards).set({ earnedDay: to }).where(and9(eq9(rewards.branchId, branch.id), eq9(rewards.earnedDay, from)));
     await tx.update(stations).set({ priceAsDay: to }).where(and9(eq9(stations.branchId, branch.id), eq9(stations.priceAsDay, from)));
-    await tx.update(businessDays).set({ day: to }).where(and9(eq9(businessDays.branchId, branch.id), eq9(businessDays.day, from)));
+    await tx.update(businessDays).set({ day: to, report: row.report ? { ...row.report, day: to } : null }).where(eq9(businessDays.id, row.id));
     await record({ type: "day.redated", entity: "day", payload: { from, to } });
     return { from, to };
   });

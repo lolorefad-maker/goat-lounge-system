@@ -161,7 +161,7 @@ function DailyTab({
             {r.status === 'open' ? t('reports.open') : r.auto ? t('reports.autoClosed') : t('reports.closed')}
           </span>
         )}
-        {r?.status === 'open' && role === 'owner' && <RedateDay day={r.day} />}
+        {r && role === 'owner' && <RedateDay key={r.day} day={r.day} onMoved={(to) => r.status !== 'open' && onDay(to)} />}
         {r && r.status !== 'open' && (
           <Button variant="ghost" size="sm" onClick={() => onDay(null)}>
             {t('common.today')}
@@ -458,13 +458,15 @@ function ReportView({ r }: { r: DayReport }) {
   );
 }
 
-/** Owner only: the open day carries the wrong date. Moves it, with everything booked on it, to the right one. */
-function RedateDay({ day }: { day: string }) {
+/** Owner only: a day carries the wrong date. Moves it, with everything booked on it, to the right one. */
+function RedateDay({ day, onMoved }: { day: string; onMoved: (to: string) => void }) {
   const { t } = useT();
   const { busy, run } = useAction();
   const [to, setTo] = useState<string | null>(null);
   const save = async () => {
-    if (await run(() => post('/api/days/redate', { day: to }), { success: t('ledger.redateDone') })) setTo(null);
+    if (!to || !(await run(() => post('/api/days/redate', { from: day, day: to }), { success: t('ledger.redateDone') }))) return;
+    setTo(null);
+    onMoved(to);
   };
   return (
     <>

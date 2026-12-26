@@ -411,24 +411,28 @@ export async function resetLedger(ctx: AppContext, actor: Actor, raw: unknown) {
   });
 }
 
-export const redateDayInput = z.object({ day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((d) => DateTime.fromISO(d).isValid) });
+const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((d) => DateTime.fromISO(d).isValid);
+export const redateDayInput = z.object({ day: isoDay, /** The day to move; without it, the open one. */ from: isoDay.optional() });
 
 /**
- * The open day carries the wrong date (owner): it and everything booked on it move to the right one.
- * Only the date changes, no amount. The new date must be free and come after every earlier day.
+ * A day (the open one, or one already ended) carries the wrong date (owner): it and everything booked on
+ * it move to the right one. Only the date changes, no amount. The days keep their order, one per date.
  */
 export async function redateDay(ctx: AppContext, actor: Actor, raw: unknown) {
-  const { day: to } = redateDayInput.parse(raw);
+  const { day: to, from: asked } = redateDayInput.parse(raw);
   if (actor.role !== 'owner') throw new DomainError('owner_only', 'Only the owner can change the date of the day');
   return mutate(ctx, actor, async (tx, record) => {
     // Every sale reads the open day first: wait for those under way, and hold new ones until the date is changed.
     await tx.execute(sql`lock table ${businessDays} in access exclusive mode`);
     const branch = await getBranch(tx, actor.branchId);
     const now = ctx.clock.now();
-    const from = await currentDay(tx, branch, now);
+    const from = asked ?? (await currentDay(tx, branch, now));
     if (from === to) return { from, to };
-    const rows = await tx.select({ day: businessDays.day }).from(businessDays).where(eq(businessDays.branchId, branch.id));
-    if (rows.some((r) => r.day !== from && r.day >= to)) throw new DomainError('day_taken', 'There is already a day with this date or a later one');
+    const rows = await tx.select().from(businessDays).where(eq(businessDays.branchId, branch.id));
+    const row = rows.find((r) => r.day === from && !r.archived);
+    if (!row) throw notFound('business day');
+    const [lo, hi] = from < to ? [from, to] : [to, from];
+    if (rows.some((r) => r.day !== from && r.day >= lo && r.day <= hi)) throw new DomainError('day_taken', 'There is another day on this date or between the two');
     if (to > nextDay(businessDayOf(now, branch.timezone, '00:00'))) throw new DomainError('day_in_future', 'This date has not come yet');
     for (const t of [bills, payments, shifts, cashWithdrawals, stockMovements, dayCarries]) {
       await tx.update(t).set({ businessDay: to }).where(and(eq(t.branchId, branch.id), eq(t.businessDay, from)));
@@ -436,7 +440,7 @@ export async function redateDay(ctx: AppContext, actor: Actor, raw: unknown) {
     await tx.update(rewards).set({ earnedDay: to }).where(and(eq(rewards.branchId, branch.id), eq(rewards.earnedDay, from)));
     // Names typed on the floor belong to the open day: they stay.
     await tx.update(stations).set({ priceAsDay: to }).where(and(eq(stations.branchId, branch.id), eq(stations.priceAsDay, from)));
-    await tx.update(businessDays).set({ day: to }).where(and(eq(businessDays.branchId, branch.id), eq(businessDays.day, from)));
+    await tx.update(businessDays).set({ day: to, report: row.report ? { ...row.report, day: to } : null }).where(eq(businessDays.id, row.id));
     await record({ type: 'day.redated', entity: 'day', payload: { from, to } });
     return { from, to };
   });

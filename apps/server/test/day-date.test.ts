@@ -58,3 +58,25 @@ it('the owner corrects the date of the open day; nothing but the date changes', 
   expect((await get('/api/reports/day')).revenue.bills).toBe(3);
   expect((await post('/api/days/close', {})).json).toMatchObject({ day: '2026-12-29', next: '2026-12-30' });
 });
+
+it('a day already ended can be moved too, after the open one makes room', async () => {
+  await sell();
+  const strip = ({ day: _d, generatedAt: _g, ...r }: Json) => r;
+  const [ended, open] = [await get('/api/reports/day?day=2026-12-29'), await get('/api/reports/day')];
+  const log = await get('/api/reports/sessions?day=2026-12-29');
+  expect(ended.revenue.bills).toBe(3);
+  expect((await post('/api/days/redate', { from: '2026-12-29', day: '2026-12-30' })).json.code).toBe('day_taken');
+  expect((await post('/api/days/redate', { from: '2026-12-30', day: '2027-01-02' })).json.code).toBe('day_in_future');
+  expect((await post('/api/days/redate', { from: '2026-12-30', day: '2026-12-31' })).status).toBe(200);
+  expect((await post('/api/days/redate', { from: '2026-12-29', day: '2026-12-30' })).status).toBe(200);
+  const moved = await get('/api/reports/day?day=2026-12-30');
+  expect(moved.day).toBe('2026-12-30');
+  expect(strip(moved)).toEqual(strip(ended));
+  expect(await get('/api/reports/sessions?day=2026-12-30')).toEqual(log);
+  const now = await get('/api/reports/day');
+  expect(now.day).toBe('2026-12-31');
+  expect(now.revenue).toEqual(open.revenue);
+  expect((await h.api('GET', '/api/reports/day?day=2026-12-29', undefined, h.tokens.owner)).status).toBe(404);
+  const month = await get('/api/reports/month?month=2026-12');
+  expect(month.days.map((d: Json) => d.day)).toEqual(['2026-12-30', '2026-12-31']);
+});

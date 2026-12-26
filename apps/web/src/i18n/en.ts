@@ -10,7 +10,7 @@ export const en: Dict = {
     noShift: 'No shift was opened on this day', shiftOpenedAt: 'Opened', shiftFloat: 'Value when opened', shiftClosedAt: 'Closed',
     reset: 'Start from zero', resetTitle: 'Start the ledger from zero?',
     resetBody: 'Every earlier day disappears, and the current day and shift are closed without a count; a new day starts now. Playing devices are not touched. The old data stays saved, just hidden.',
-    resetWord: 'reset', resetType: 'Type “{word}” to confirm', resetDone: 'The ledger starts from zero', redate: 'Change the date', redateTitle: 'Change the date of the open day', redateBody: 'Only the date changes. Every device, sale and amount stays as it is and moves with it.', redateDone: 'The date was changed',
+    resetWord: 'reset', resetType: 'Type “{word}” to confirm', resetDone: 'The ledger starts from zero', redate: 'Change the date', redateTitle: 'Change the date of this day', redateBody: 'Only the date changes. Every device, sale and amount stays as it is and moves with it.', redateDone: 'The date was changed',
     deleteReason: 'Reason (optional)', deleteDefaultReason: 'Deleted from the ledger',
     daily: 'Daily', monthly: 'Monthly', range: 'Period', from: 'From', to: 'To', rangeTotal: 'Income for the period', daysWithIncome: 'days with income',
     last7: 'Last 7 days', lastMonth: 'Last month', thisYear: 'This year', rangeInvalid: 'The start day must come before the end day',
@@ -321,7 +321,7 @@ export const en: Dict = {
   },
   weekdays: { 1: 'Mon', 2: 'Tue', 3: 'Wed', 4: 'Thu', 5: 'Fri', 6: 'Sat', 7: 'Sun' },
   errors: {
-    day_taken: 'There is already a day with this date or a later one. Pick another.', day_in_future: 'This date has not come yet',
+    day_taken: 'Another day has this date, or is between the two. Change that one first.', day_in_future: 'This date has not come yet',
     station_busy: 'Station is busy with another session', station_reserved: 'Station is held for another customer',
     station_maintenance: 'Station is under maintenance', station_inactive: 'Station is not active',
     invalid_mode: 'This station does not offer that mode', no_open_shift: 'Open a shift first to take payments',
